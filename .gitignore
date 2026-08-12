@@ -1,0 +1,23 @@
+# Build output / tooling caches
+.gradle/
+build/
+.kotlin/
+.idea/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+
+# Secrets and runtime state
+.env
+data/
+
+# Engine jars: fetched from TeamCity by scripts/fetch-engine.sh; the pin lives in the Dockerfile.
+qfarm.jar
+resources/
+
+# Local experiment inputs and result archives (~40 MB, not part of the server).
+some_testing/
+
+# Per-machine Claude Code permissions.
+.claude/settings.local.json

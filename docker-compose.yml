@@ -1,0 +1,88 @@
+# Both services run the same image, so they must build it identically -- differing build args would
+# produce two images and two engine downloads. The engine jar's TeamCity pin lives in the Dockerfile;
+# override TC_URL / QFARM_BUILD_ID / QFARM_SHA256 in .env only to test an unreleased engine build.
+x-build: &build
+  context: .
+  secrets: [tc_token]                 # TeamCity access token, read from $TC_TOKEN at build time
+
+services:
+  qfarm-mcp:
+    build: *build
+    ports: ["8080:8080"]              # MCP /mcp + REST /v1/* on the LAN
+    environment:
+      METADATA_DB_URL: postgresql://qfarm:${DB_PASSWORD}@postgres:5432/qfarm
+      STORAGE_DIR: /data
+      QFARM_JAR_PATH: /opt/qfarm/qfarm.jar
+
+      # Baseline JVM flags for each engine subprocess, not for the server's own JVM.
+      # JOB_CPUS / JOB_MEMORY below supersede the CPU and heap flags here; the rest applies as written.
+      # Locale flags are appended by the server itself so the engine's text reports use '.' decimals.
+      JAVA_OPTS: "-XX:MaxRAMPercentage=75 -XX:ActiveProcessorCount=12"
+
+      # Ceilings applied to EACH engine JVM; size them so value x MAX_CONCURRENT_JOBS fits the
+      # `deploy` limits below, with headroom for the server.
+      #   JOB_CPUS   -> -XX:ActiveProcessorCount. Sizes the JVM's thread pools, but grants no CPU --
+      #                 only the cgroup quota does. Above the real core count it just oversubscribes.
+      #   JOB_MEMORY -> -Xmx. A ceiling, not a reservation. Past the container limit the JVM is
+      #                 OOM-killed mid-run rather than collecting garbage, so the job dies uncleanly.
+      JOB_CPUS: "6"                   # becomes -XX:ActiveProcessorCount on each engine JVM
+      JOB_MEMORY: "12g"               # becomes -Xmx on each engine JVM
+
+      RETENTION_DAYS: "30"
+      MAX_CONCURRENT_JOBS: "2"
+      JOB_TIMEOUT_SEC: "3600"
+      MAX_UPLOAD_MB: "256"
+      ALLOWED_ORIGINS: "*"            # auth deferred; restrict + enable TLS before non-LAN use
+      # Address clients should use for archive downloads; async jobs have no request to infer it from.
+      PUBLIC_BASE_URL: "http://localhost:8080"
+    volumes: ["qfarm-data:/data"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    # Hard cgroup limits for the WHOLE container, shared by the server and all concurrent jobs --
+    # not a per-job budget. The only limits the kernel enforces, so if searches will not use more
+    # cores, raise `cpus` here first. Applied at container creation: re-apply with
+    # `docker compose up -d --force-recreate`, as a plain restart reuses the old cgroup.
+    # On Docker Desktop these cannot exceed the Linux VM's own allocation (see `docker info`);
+    # a larger limit is unenforceable and the VM OOM-kills the JVM instead.
+    deploy:
+      resources: { limits: { cpus: "12", memory: 12g } }   # whole-container ceiling, shared by all jobs
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: qfarm
+      POSTGRES_USER: qfarm
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qfarm"]
+      interval: 10s
+      retries: 5
+    restart: unless-stopped
+
+  reaper:
+    build: *build
+    command: ["--reaper"]             # same image; runs the daily retention sweep
+    environment:
+      METADATA_DB_URL: postgresql://qfarm:${DB_PASSWORD}@postgres:5432/qfarm
+      STORAGE_DIR: /data
+      RETENTION_DAYS: "30"
+      REAPER_INTERVAL_SEC: "86400"
+    volumes: ["qfarm-data:/data"]     # shares file storage so it can delete expired files
+    depends_on:
+      postgres: { condition: service_healthy }
+    # The image's healthcheck probes /v1/healthz; this service runs the sweep loop and serves no HTTP,
+    # so it inherits a check it could never pass.
+    healthcheck: { disable: true }
+    restart: unless-stopped
+
+volumes:
+  qfarm-data:
+  pgdata:
+
+# Build-time only: the token is mounted into the fetch stage and never reaches the image.
+# `environment:` sources need Compose v2.23+; on older versions swap to `file: ./tc_token`.
+secrets:
+  tc_token:
+    environment: TC_TOKEN

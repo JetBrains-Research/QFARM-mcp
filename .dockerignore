@@ -1,0 +1,19 @@
+.git
+.gradle
+.kotlin
+build
+.idea
+.claude
+__pycache__
+*.pyc
+.DS_Store
+resources/
+some_testing/
+*.md
+!README.md
+.env
+data/
+scripts/*.log
+
+# The engine jar is fetched from TeamCity in the build, not shipped in the context (see Dockerfile).
+qfarm.jar
