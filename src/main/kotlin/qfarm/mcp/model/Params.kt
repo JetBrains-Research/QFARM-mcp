@@ -153,7 +153,7 @@ object SearchParams {
             min = 0.0, max = 1.0,
         ),
         ParamSpec(
-            "roc_comp", "--roc-comp", ParamType.ENUM, JsonPrimitive("cp"),
+            "roc_comp", "--roc-comp", ParamType.ENUM, JsonPrimitive("m"),
             "ROC comparison mode: c = child only, cp = child plus parent, m = merge.",
             allowed = listOf("c", "cp", "m"),
         ),
