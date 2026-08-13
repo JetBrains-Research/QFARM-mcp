@@ -108,7 +108,7 @@ object SearchParams {
             "Maximum number of records a rule may cover.", min = 1.0,
         ),
         ParamSpec(
-            "max_width", "--max-width", ParamType.NUMBER, JsonPrimitive(0.8),
+            "max_width", "--max-width", ParamType.NUMBER, JsonPrimitive(1.0),
             "Maximum normalised width of a continuous attribute interval.", min = 0.0, max = 1.0,
         ),
         ParamSpec(
@@ -116,11 +116,11 @@ object SearchParams {
             "Maximum antecedent length, i.e. rule-tree depth.", min = 1.0,
         ),
         ParamSpec(
-            "max_children", "--max-children", ParamType.INTEGER, JsonPrimitive(1),
+            "max_children", "--max-children", ParamType.INTEGER, JsonPrimitive(3),
             "Maximum children per internal node of the rule tree.", min = 1.0,
         ),
         ParamSpec(
-            "max_first_children", "--max-first-children", ParamType.INTEGER, JsonPrimitive(4),
+            "max_first_children", "--max-first-children", ParamType.INTEGER, JsonPrimitive(3),
             "Maximum children of the root node.", min = 1.0,
         ),
         ParamSpec(
@@ -144,7 +144,7 @@ object SearchParams {
             "Probability of mutating a gene during evolution.", min = 0.0, max = 1.0,
         ),
         ParamSpec(
-            "std_mutation", "--std-mutation", ParamType.NUMBER, JsonPrimitive(0.02),
+            "std_mutation", "--std-mutation", ParamType.NUMBER, JsonPrimitive(0.01),
             "Standard deviation controlling mutation magnitude.", min = 0.0,
         ),
         ParamSpec(
