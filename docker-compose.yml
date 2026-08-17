@@ -1,9 +1,9 @@
 # Both services run the same image, so they must build it identically -- differing build args would
 # produce two images and two engine downloads. The engine jar's TeamCity pin lives in the Dockerfile;
 # override TC_URL / QFARM_BUILD_ID / QFARM_SHA256 in .env only to test an unreleased engine build.
+# The engine jar is fetched as TeamCity's guest user, so the build needs no token or secret.
 x-build: &build
   context: .
-  secrets: [tc_token]                 # TeamCity access token, read from $TC_TOKEN at build time
 
 services:
   qfarm-mcp:
@@ -80,9 +80,3 @@ services:
 volumes:
   qfarm-data:
   pgdata:
-
-# Build-time only: the token is mounted into the fetch stage and never reaches the image.
-# `environment:` sources need Compose v2.23+; on older versions swap to `file: ./tc_token`.
-secrets:
-  tc_token:
-    environment: TC_TOKEN

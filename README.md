@@ -23,7 +23,7 @@ Built against **qfarm 0.1.17**.
 ## Quick start
 
 ```bash
-cp .env.example .env          # set DB_PASSWORD and TC_TOKEN
+cp .env.example .env          # set DB_PASSWORD
 docker compose up -d
 curl localhost:8080/v1/healthz
 ```
@@ -434,8 +434,10 @@ Note that a locally installed JDK is required for the engine subprocess, and `gr
 ### Engine jar
 
 The engine is **not** vendored in the repository. The image fetches it from a pinned TeamCity build
-in a dedicated Dockerfile stage and verifies its SHA-256; the download needs `TC_TOKEN`, a TeamCity
-access token, which is passed as a BuildKit secret and never lands in the image.
+in a dedicated Dockerfile stage and verifies its SHA-256. The download uses the `/guestAuth/` URL
+prefix, which runs the request as TeamCity's guest user, so no access token or secret is needed —
+the engine build is public. If guest access is ever disabled, switch the fetch back to `/httpAuth/`
+with a token passed as a BuildKit secret.
 
 The pin is three `ARG` defaults at the top of the `engine` stage in the `Dockerfile`:
 

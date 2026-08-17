@@ -18,21 +18,17 @@ RUN gradle --no-daemon shadowJar
 # version, so the file name moves with the build id; the checksum is what actually pins it, since
 # TeamCity artifacts can be re-uploaded or cleaned out from under us.
 # The `builds/id:N` locator is immutable; `lastSuccessful` and tags re-resolve, which defeats the point.
+# The `/guestAuth/` URL prefix runs the request as TeamCity's guest user, so no token is needed:
+# the engine build is public. Switch back to `/httpAuth/` + a token only if guest access is disabled.
 FROM curlimages/curl:8.11.1 AS engine
 ARG TC_URL=https://teamcity.jetbrains.com
 ARG QFARM_BUILD_ID=6457381
 ARG QFARM_ARTIFACT=qfarm-0.1.17.jar
 ARG QFARM_SHA256=762f63ab9f016eb990a35fce2c804a16764a4ed591621d5eb64fa1bdd8fe6490
 WORKDIR /tmp
-# BuildKit mounts secrets root-owned and 0400, but this image's default user is `curl_user`, which
-# then cannot read the token. The stage is discarded after the COPY, so root here costs nothing.
-USER root
-# The token arrives as a BuildKit secret, never an ARG: ARG values are readable in `docker history`.
-RUN --mount=type=secret,id=tc_token \
-    curl -fsSL --retry 3 --retry-all-errors \
-      -H "Authorization: Bearer $(cat /run/secrets/tc_token)" \
+RUN curl -fsSL --retry 3 --retry-all-errors \
       -o qfarm.jar \
-      "${TC_URL}/app/rest/builds/id:${QFARM_BUILD_ID}/artifacts/content/${QFARM_ARTIFACT}" \
+      "${TC_URL}/guestAuth/app/rest/builds/id:${QFARM_BUILD_ID}/artifacts/content/${QFARM_ARTIFACT}" \
  && echo "${QFARM_SHA256}  qfarm.jar" | sha256sum -c -
 
 # ---- runtime --------------------------------------------------------------
