@@ -35,16 +35,6 @@ curl localhost:8080/v1/healthz
  "engine":{"ok":true,"error":null,"jar":"/opt/qfarm/qfarm.jar"}}
 ```
 
-Then, end to end:
-
-```bash
-# 1. upload a dataset -> upload_uuid + full profile
-curl -F "file=@data/initial.csv" localhost:8080/v1/uploads
-
-# 2..4. profile, search, validate over MCP — see scripts/acceptance_test.py for a worked example
-python3 scripts/acceptance_test.py http://localhost:8080 data/initial.csv data/validation.csv
-```
-
 Point an MCP client at `http://<host>:8080/mcp`.
 
 ---
