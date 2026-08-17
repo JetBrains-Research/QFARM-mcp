@@ -157,8 +157,16 @@ class SearchTool(private val ctx: ToolContext) {
         buildList {
             add("--rhs"); add(rhs)
             add(range.flag); add(range.value)
+            // Emit a flag for every tunable that resolves to a value: the caller's value if supplied,
+            // otherwise this server's own default. We forward the default explicitly rather than
+            // leaving it out, because the engine's built-in defaults differ from ours for some
+            // tunables (e.g. roc_comp, max_children, max_first_children) -- omitting the flag would
+            // silently run the engine's value, not the one this server advertises and reports in
+            // params_used. Tunables with a null default (e.g. excl_cols) are still only sent when
+            // supplied. This keeps buildParamsUsed's "supplied ?: default" honest.
             SearchParams.TUNABLES.forEach { spec ->
-                readParam(args, spec)?.let { add(spec.cliFlag); add(it) }
+                val value = readParam(args, spec) ?: spec.default?.jsonPrimitive?.content
+                value?.let { add(spec.cliFlag); add(it) }
             }
         }
 

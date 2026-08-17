@@ -16,9 +16,12 @@ enum class ParamType { STRING, INTEGER, NUMBER, ENUM }
 /**
  * One tunable of the QFARM engine, tying the JSON tool parameter to its CLI flag.
  *
- * [default] is the engine's own default (from the QFARM README and `HyperParameters`); the server
- * only passes a flag when the caller supplied a value, so unspecified parameters keep whatever the
- * engine considers default.
+ * [default] is the value this server treats as the default for the parameter. It usually mirrors the
+ * engine's own default (from the QFARM README and `HyperParameters`), but need not: where it diverges
+ * (e.g. `roc_comp`, `max_children`, `max_first_children`), the server's default wins, because
+ * `SearchTool.buildCliArgs` forwards a non-null [default] to the CLI explicitly when the caller omits
+ * the parameter. A null [default] means "no server default" — the flag is sent only when supplied,
+ * and the engine's built-in default applies.
  */
 data class ParamSpec(
     val name: String,
@@ -144,7 +147,7 @@ object SearchParams {
             "Probability of mutating a gene during evolution.", min = 0.0, max = 1.0,
         ),
         ParamSpec(
-            "std_mutation", "--std-mutation", ParamType.NUMBER, JsonPrimitive(0.01),
+            "std_mutation", "--std-mutation", ParamType.NUMBER, JsonPrimitive(0.02),
             "Standard deviation controlling mutation magnitude.", min = 0.0,
         ),
         ParamSpec(
