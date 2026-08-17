@@ -25,7 +25,7 @@ services:
       #                 only the cgroup quota does. Above the real core count it just oversubscribes.
       #   JOB_MEMORY -> -Xmx. A ceiling, not a reservation. Past the container limit the JVM is
       #                 OOM-killed mid-run rather than collecting garbage, so the job dies uncleanly.
-      JOB_CPUS: "6"                   # becomes -XX:ActiveProcessorCount on each engine JVM
+      JOB_CPUS: "12"                   # becomes -XX:ActiveProcessorCount on each engine JVM
       JOB_MEMORY: "12g"               # becomes -Xmx on each engine JVM
 
       RETENTION_DAYS: "30"
