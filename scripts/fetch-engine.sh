@@ -1,36 +1,67 @@
 #!/usr/bin/env bash
-# Downloads the pinned QFARM engine jar to the repo root, for running the server outside Docker.
-# The pin is not duplicated here: it is read out of the Dockerfile's ARG defaults, so local dev and
-# the image always run the same engine build. Fetched as TeamCity's guest user, so no token needed.
+# Installs the pinned QFARM engine jar at engine/qfarm.jar, where the Dockerfile, run_local.sh and the
+# engine contract test expect it. The pin lives in .teamcity/engine.properties, not here.
+#
+#   scripts/fetch-engine.sh                 download the pinned build from TeamCity
+#   scripts/fetch-engine.sh --from <jar>    install a jar you already have (still checksum-verified)
+#
+# Downloads run as TeamCity's guest user unless TC_TOKEN is set, in which case it is sent as a bearer
+# token. In TeamCity itself this script is not used: the build's artifact dependency delivers the jar.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-dest="$root/qfarm.jar"
+dest="$root/engine/qfarm.jar"
 
-pin() { sed -n "s/^ARG $1=\(.*\)$/\1/p" "$root/Dockerfile"; }
-tc_url="$(pin TC_URL)"
-build_id="$(pin QFARM_BUILD_ID)"
-# The artifact is published under its version (qfarm-<version>.jar), so the name is part of the pin.
+pin() {
+  local v
+  v="$(sed -n "s/^$1=\(.*\)$/\1/p" "$root/.teamcity/engine.properties")"
+  [[ -n "$v" ]] || { echo "the engine pin has no $1" >&2; exit 1; }
+  printf '%s' "$v"
+}
+version="$(pin QFARM_VERSION)"
 artifact="$(pin QFARM_ARTIFACT)"
 sha256="$(pin QFARM_SHA256)"
 
-if [[ "$build_id" == REPLACE_ME || "$sha256" == REPLACE_ME ]]; then
-  echo "engine pin not set: fill in QFARM_BUILD_ID and QFARM_SHA256 in the Dockerfile" >&2
-  exit 1
-fi
-if [[ -z "$artifact" ]]; then
-  echo "no QFARM_ARTIFACT ARG in the Dockerfile: cannot tell which artifact to download" >&2
-  exit 1
-fi
+sha256_of() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
 
-# Verify before overwriting: a half-written jar is worse than a stale one.
+mkdir -p "$root/engine"
+# Verify before overwriting: a half-written or wrong jar is worse than a stale one.
 tmp="$(mktemp "$dest.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL --retry 3 --retry-all-errors \
-  -o "$tmp" \
-  "$tc_url/guestAuth/app/rest/builds/id:$build_id/artifacts/content/$artifact"
-echo "$sha256  $tmp" | shasum -a 256 -c - >/dev/null
 
+if [[ "${1:-}" == "--from" ]]; then
+  [[ -f "${2:-}" ]] || { echo "usage: $0 --from <path to $artifact>" >&2; exit 2; }
+  cp "$2" "$tmp"
+  source_desc="$2"
+else
+  tc_url="$(pin QFARM_TC_URL)"
+  build_type="$(pin QFARM_TC_BUILD_TYPE)"
+  build_number="$(pin QFARM_TC_BUILD_NUMBER)"
+  path="app/rest/builds/buildType:$build_type,number:$build_number/artifacts/content/$artifact"
+  auth=()
+  if [[ -n "${TC_TOKEN:-}" ]]; then
+    auth=(-H "Authorization: Bearer $TC_TOKEN")
+    url="$tc_url/$path"
+  else
+    url="$tc_url/guestAuth/$path"
+  fi
+  curl -fsSL --retry 3 --retry-all-errors "${auth[@]}" -o "$tmp" "$url" || {
+    echo "download failed: $url" >&2
+    echo "if guest access is disabled, set TC_TOKEN, or use --from with a jar you already have" >&2
+    exit 1
+  }
+  source_desc="$build_type #$build_number"
+fi
+
+actual="$(sha256_of "$tmp")"
+if [[ "$actual" != "$sha256" ]]; then
+  echo "checksum mismatch for $artifact: expected $sha256, got $actual" >&2
+  exit 1
+fi
+
+chmod 0644 "$tmp"   # mktemp creates 0600; the jar is not a secret
 mv "$tmp" "$dest"
 trap - EXIT
-echo "engine build $build_id ($artifact) -> $dest"
+echo "engine $version ($source_desc) -> $dest"

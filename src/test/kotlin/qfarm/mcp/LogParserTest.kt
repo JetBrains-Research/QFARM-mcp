@@ -10,8 +10,9 @@ import qfarm.mcp.runner.LogParser
 import qfarm.mcp.runner.StdoutMarkers
 
 /**
- * The fixtures below are verbatim output from qfarm 0.1.17, including its ANSI colouring and Unicode
- * box characters — the parsers exist to read exactly this, so anything paraphrased would test nothing.
+ * The fixtures below are verbatim engine output (0.1.17 unless a test says 0.1.23), including its ANSI
+ * colouring and Unicode box characters — the parsers exist to read exactly this, so anything
+ * paraphrased would test nothing.
  */
 class LogParserTest {
 
@@ -119,6 +120,54 @@ class LogParserTest {
         // One OK out of three evaluated rules plus two skipped.
         assertEquals(1.0 / 5.0, stats.passRate)
         assertEquals(2.00e-03, stats.rocPvalue.min)
+    }
+
+    @Test
+    fun `validation summary in the 0_1_23 tree layout`() {
+        // Verbatim, under the server's en-US locale. The failing node's dist is wrapped in its own
+        // colour codes, and it is followed by a "PREVIOUS RUN FRONT" decoration row with no status.
+        val summary = "dataset: d2.csv    |    prev run: test_run    |    RHS: y ∈ [82%, 100%], i.e. [23.1760, 49.7376]\n" +
+            "------------------------------------------------------------------------------------------------------------------------------------------\n" +
+            "Tree        ROC p           AUC       dist            status                  plots\n" +
+            "------------------------------------------------------------------------------------------------------------------------------------------\n" +
+            "\u001b[32mSTART                                 -               OK                      START\u001b[0m\n" +
+            "\u001b[32m└──         1.98e-02        0.6255    0.0008          OK                      X3:|     ▁▁▁▁▂▂▂▂▂▂▃▃▃▄█|\u001b[0m\n" +
+            "\u001b[32m    ├──     1.32e-08        0.6653    0.0130          OK                      X3:|    ▁▂▂▃▃▃▃▃▃▃▄▄▄▄▅█|  AND  X1:|    ▂▂▃▄▆▇██████▇▆▅▃|\u001b[0m\n" +
+            "\u001b[31m    └──     3.78e-03        0.6438    \u001b[41m\u001b[37m\u001b[1m0.0546      \u001b[0m\u001b[31m    DIST_FAIL               X3:|    ▁▁▂▂▃▃▃▃▃▄▄▄▄▄▅█|  AND  X0:|  ▁▃▆████████▇▇▆▅▅▄▃|\u001b[0m\n" +
+            "     └── PREVIOUS RUN FRONT:                                                  X3:|    ▁▂▂▂▂▂▃▃▃▃▃▄▄▄▄█|  AND  X0:|  ▁▃▅▇████▇▇▇▇██▇▆▄▂|\n"
+
+        val rows = LogParser.parseValidationSummary(tmp("validation_summary.txt", summary))
+        assertEquals(4, rows.size, "START plus three nodes; the decoration row is not a node")
+        assertTrue(rows[0].isRoot)
+        assertEquals(listOf("OK", "OK", "OK", "DIST_FAIL"), rows.map { it.status })
+        // The ids the engine writes to final_rules_table.csv for this run: 1, 2<-1, 3<-2, 4<-2.
+        assertEquals(listOf(1, 2, 3, 4), rows.map { it.nodeId })
+        assertEquals(listOf(null, 1, 2, 2), rows.map { it.parentId })
+        assertEquals(1.32e-08, rows[2].rocPValue)
+        assertEquals(0.6653, rows[2].auc)
+        assertEquals(0.0130, rows[2].distance)
+        assertNull(rows[2].area, "0.1.23 dropped the area column")
+        assertEquals(0.0546, rows[3].distance)
+
+        val stats = LogParser.buildValidationStats(rows, skippedMissingColumn = 0)
+        assertEquals(1, stats.failureReasons["DIST_FAIL"])
+        assertEquals(2.0 / 3.0, stats.passRate)
+    }
+
+    @Test
+    fun `tree layout parentage follows the rails across branches`() {
+        // 0.1.23 output with the decimal commas of a de-DE run turned back into the en-US points.
+        val summary = "Tree        ROC p           AUC       dist            status                  plots\n" +
+            "\u001b[32mSTART                                 -               OK                      START\u001b[0m\n" +
+            "\u001b[32m├──         3.96e-02        0.6261    0.0030          OK                      X3:|    ▁▁▁▂▂▂▂▂▃▃▃▃▄▄▅█|\u001b[0m\n" +
+            "\u001b[32m│   └──     7.03e-08        0.6670    0.0098          OK                      X3:|    ▂▂▃▄▄▄▄▅▅▅▅▅▆▆▇█|  AND  X1:|    ▁▂▃▄▆▇▇▇▇▇██▇▆▅▃|\u001b[0m\n" +
+            "\u001b[32m└──         1.98e-02        0.6535    0.1379          OK                      X1:|    ▂▃▃▃▃▄▅▅▄▄▄▅▅█▇▄|\u001b[0m\n" +
+            "\u001b[32m    └──     3.33e-05        0.7007    0.1611          OK                      X1:|    ▂▃▃▄▄▅▅▅▅▅▅▆▆█▆▄|  AND  X0:|   ▁▂▄▄▄▅▆▇▇██▆▃▂▁▁▁|\u001b[0m\n"
+
+        val rows = LogParser.parseValidationSummary(tmp("validation_summary.txt", summary))
+        assertEquals(listOf(1, 2, 3, 4, 5), rows.map { it.nodeId })
+        assertEquals(listOf(null, 1, 2, 1, 4), rows.map { it.parentId })
+        assertEquals(0.1611, rows[4].distance)
     }
 
     @Test

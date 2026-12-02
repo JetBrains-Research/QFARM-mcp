@@ -16,24 +16,28 @@ Transport is MCP **Streamable HTTP** at `/mcp` (protocol `2025-11-25`, Tasks ext
 with a companion REST API at `/v1/*` for file transfer. Metadata lives in PostgreSQL, artifacts on a
 files volume, and everything is deleted after `RETENTION_DAYS` (30 by default).
 
-Built against **qfarm 0.1.17**.
+Built against **qfarm 0.1.23** (pinned in `.teamcity/engine.properties`).
 
 ---
 
 ## Quick start
 
 ```bash
-cp .env.example .env          # set DB_PASSWORD
-docker compose up -d
+scripts/fetch-engine.sh       # once: installs the pinned engine at engine/qfarm.jar
+cp .env.example .env          # set DB_PASSWORD; sizing is optional
+docker compose up -d --build
 curl localhost:8080/v1/healthz
 ```
 
-`healthz` reports whether the engine itself is usable:
+`healthz` reports whether the engine itself is usable, and which version is baked in:
 
 ```json
 {"status":"ok","service":"qfarm-mcp","version":"0.1.0",
- "engine":{"ok":true,"error":null,"jar":"/opt/qfarm/qfarm.jar"}}
+ "engine":{"ok":true,"error":null,"jar":"/opt/qfarm/qfarm.jar","version":"0.1.23"}}
 ```
+
+To deploy on a server (e.g. AWS), use the bundle TeamCity builds instead. See "Build and deploy"
+below.
 
 Point an MCP client at `http://<host>:8080/mcp`.
 
@@ -227,8 +231,10 @@ server beyond a trusted network.
 
 ## Notes on the engine
 
-The server is built against the real behaviour of `qfarm-0.1.17.jar`, which differs from the build
-specification in a few places. Each difference is handled, not worked around silently.
+The server is built against the real behaviour of the engine, verified on `qfarm-0.1.17.jar` and
+re-verified on `resources/qfarm-0.1.23.jar`, which differs from the build specification in a few places. Each
+difference is handled, not worked around silently. `EngineContractTest` checks the parts the server
+depends on (CLI flags, the `check` verdict, report formats) against whatever jar is installed.
 
 **No `--out` flag.** The engine always writes to `<cwd>/results/<run-name>_<timestamp>/`. Every job
 therefore runs in its own scratch directory and the runner discovers the directory the engine
@@ -250,21 +256,45 @@ resolved parameters, tree/runtime statistics, the engine command line, and the i
 numeric columns — which is what a later `validate` needs after the upload itself has expired.
 
 **`--seed` is not exposed.** 0.1.17 added the flag to `search` and `validate`, defaulting to 42. The
-server never passes it, so runs are reproducible at the engine's default and `runtime_stats.seed`
-stays `null` because there is no per-run seed to report.
+server never passes it, so every run uses the engine's default and `runtime_stats.seed` stays `null`.
+A fixed seed does not make runs bit-identical, though: the evolutions run on several threads, and
+0.1.23 documents that two runs with the same seed and configuration can give slightly different
+trees.
+
+**Evolutions stop early (0.1.23).** Each NSGA-II evolution, cheap and full, now ends once the largest
+crowding distance on its first front has been stable for `stop_window` generations, within
+`max(stop_std_limit, stop_std_per_pop / population)`, or within `stop_std_fixed` if that is given.
+`evo_cheap_gen` / `evo_full_gen` are now caps, not fixed counts, so `runtime_stats.evaluations` (population x generations x invocations) is a
+looser upper bound than before. The engine warns that the rule is unsafe below a population of 150,
+so `evo_cheap_pop` defaults to the engine's 200 and the server refuses values under 150.
+`stop_std_fixed` cannot be combined with the other two limits, and that combination is refused
+before a job is queued. The std limits have no server default, so the engine's own apply.
 
 **The rule summary is a tree, not a table.** Since 0.1.17 `final_rules_summary.txt` — returned
 verbatim as `summary_text` — draws the rule tree with box characters under the headings
 `Tree | DeLong p-val | AUC | plots`, one row per node with indentation showing parentage. The
 `ID | Pn | p-value | AUC | area` columns it used to print are gone from that file; node ids, parent
 ids and per-node area live in `final_rules_table.csv` in the archive, whose schema is unchanged and
-which is still what `tree_stats` is computed from. `validation_summary.txt` keeps its `ID | Pn` table.
+which is still what `tree_stats` is computed from.
+
+**The validation summary is a tree too (0.1.23).** `validation_summary.txt` switched from its
+`ID | Pn | ROC p | AUC | area | dist | status` table to the same box-drawn tree, with columns
+`Tree | ROC p | AUC | dist | status | plots`. The `area` column is gone. The parser reads both
+layouts. In the tree layout it rebuilds node and parent ids from the drawing, which matches
+`final_rules_table.csv`. It skips the `PREVIOUS RUN FRONT` decoration rows printed under failing
+nodes. `validation_stats` is computed from it.
 
 **`log.jsonl` is not written incrementally.** `RuleTreeJsonWriter.append` does flush on every call,
 but the engine only calls it once the run is over: a 12-second search leaves the file holding nothing
 but its metadata record until the final second, then writes every rule record back-dated to when the
 node was created. Live progress therefore comes from the console transcript, which *is* written
 continuously and names every unit of work. See "Progress" below.
+
+The same holds for `tree.jsonl`, new in 0.1.23: a much richer per-node record with the test used,
+both p-values, and each evolution's actual generation count and stop point. It is also written only at
+the end. It is in every search archive. `validate` still takes `log.jsonl` (handing it `tree.jsonl`
+crashes the engine), and 0.1.23 validates a `log.jsonl` written by 0.1.17, so searches stored before
+an engine upgrade stay valid.
 
 **Percentile bounds must be whole numbers.** The engine truncates a fractional
 `--rhs-range-percentile` bound to the integer below it without saying so — 0.1.17 resolves
@@ -324,8 +354,9 @@ submit handle carries the first interval so there is no reason to guess even onc
 
 Runtime is dominated by the number of tree nodes, which grows with `max_children`,
 `max_first_children` and `max_depth`. If a search hits `JOB_TIMEOUT_SEC`, lower those three before
-touching the evolution parameters — the defaults (`1`, `4`, `2`) are already modest, and
-`evo_full_pop` / `evo_full_gen` only scale the cost of each individual node.
+touching the evolution parameters — the server's defaults (`3`, `3`, `2`) are already modest, and
+`evo_full_pop` / `evo_full_gen` only scale the cost of each individual node. Since 0.1.23 a looser
+stop criterion (a larger `stop_std_limit`, or a smaller `stop_window`) also shortens each evolution.
 
 Note also that `rand_auc_cols` bounds the smallest attainable raw p-value at `1/(rand_auc_cols+1)`
 before Bonferroni correction. Setting it low makes runs faster but can make *every* candidate rule
@@ -367,9 +398,11 @@ loadable and searchable; its `warnings` are advice, not a refusal.
 ```
 qfarm-mcp/
 ├── build.gradle.kts  settings.gradle.kts  Dockerfile  docker-compose.yml  .env.example
+├── .teamcity/settings.kts              TeamCity build (Kotlin DSL); engine.properties = the engine pin
 ├── db/migrations/V1__init.sql          PostgreSQL schema, applied at start-up
-├── qfarm.jar                           the QFARM engine; not in git, see "Engine jar" below
-├── scripts/                            acceptance test, MCP client, progress probe, retention test
+├── deploy/                             compose file, env template, install.sh, DEPLOY.md for bundles
+├── engine/qfarm.jar                    the QFARM engine; not in git, see "Engine jar" below
+├── scripts/                            fetch-engine, build-bundle, acceptance test, MCP client, probes
 └── src/main/kotlin/qfarm/mcp/
     ├── Main.kt                         entrypoint; --reaper / --reap-once select reaper mode
     ├── HealthCheck.kt                  container HEALTHCHECK entrypoint
@@ -403,7 +436,7 @@ own record of the initial dataset's columns, so any artifact can be reaped indep
 ## Development
 
 ```bash
-./gradlew test          # unit tests: profiler, log/stdout parsers, progress, params, intersection
+./gradlew test          # unit tests, plus EngineContractTest when engine/qfarm.jar is installed
 ./gradlew shadowJar     # -> build/libs/qfarm-mcp-all.jar
 ```
 
@@ -414,7 +447,7 @@ docker run -d --name qfarm-pg -e POSTGRES_DB=qfarm -e POSTGRES_USER=qfarm \
   -e POSTGRES_PASSWORD=qfarm -p 55432:5432 postgres:16
 
 METADATA_DB_URL=postgresql://qfarm:qfarm@localhost:55432/qfarm \
-STORAGE_DIR=/tmp/qfarm-data QFARM_JAR_PATH=$PWD/qfarm.jar PORT=18080 \
+STORAGE_DIR=/tmp/qfarm-data QFARM_JAR_PATH=$PWD/engine/qfarm.jar PORT=18080 \
   java -jar build/libs/qfarm-mcp-all.jar
 ```
 
@@ -423,29 +456,55 @@ Note that a locally installed JDK is required for the engine subprocess, and `gr
 
 ### Engine jar
 
-The engine is **not** vendored in the repository. The image fetches it from a pinned TeamCity build
-in a dedicated Dockerfile stage and verifies its SHA-256. The download uses the `/guestAuth/` URL
-prefix, which runs the request as TeamCity's guest user, so no access token or secret is needed —
-the engine build is public. If guest access is ever disabled, switch the fetch back to `/httpAuth/`
-with a token passed as a BuildKit secret.
+The engine is **not** vendored in the repository. It is pinned in `.teamcity/engine.properties`:
 
-The pin is three `ARG` defaults at the top of the `engine` stage in the `Dockerfile`:
-
-| ARG | Meaning |
+| Key | Meaning |
 | --- | --- |
-| `TC_URL` | TeamCity base URL. |
-| `QFARM_BUILD_ID` | TeamCity **build id** (the internal `id:N`, not the build number) — immutable, unlike `lastSuccessful` or a tag. |
-| `QFARM_SHA256` | SHA-256 of `qfarm.jar`. This is what actually pins the artifact; TeamCity builds can be re-uploaded or cleaned. |
+| `QFARM_VERSION` / `QFARM_ARTIFACT` | Engine version and the artifact's file name (`qfarm-<version>.jar`). |
+| `QFARM_TC_URL` | TeamCity base URL, for local downloads. |
+| `QFARM_TC_BUILD_TYPE` / `QFARM_TC_BUILD_NUMBER` | The engine's build configuration and build number. |
+| `QFARM_SHA256` | SHA-256 of the jar. This is what actually pins the bytes; TeamCity artifacts can be re-uploaded or cleaned. |
 
-To move to a new engine build, edit `QFARM_BUILD_ID` and `QFARM_SHA256` together and rebuild. The id
-baked into an image is recoverable with
-`docker inspect -f '{{index .Config.Labels "qfarm.engine.build-id"}}' <image>`.
+The file lives under `.teamcity/` because the TeamCity DSL reads it, and that directory is all
+TeamCity is guaranteed to see when it compiles the DSL. Everything that needs the engine expects it at
+`engine/qfarm.jar` (git-ignored), and checks its SHA-256 before using it:
 
-For running outside Docker, `scripts/fetch-engine.sh` downloads the same pinned build to
-`./qfarm.jar`, reading the pin straight out of the `Dockerfile` so the two cannot drift.
+- **TeamCity** delivers it through an artifact dependency on the engine build (see below).
+- **Locally**, `scripts/fetch-engine.sh` downloads the pinned build as TeamCity's guest user, or with
+  `TC_TOKEN` as a bearer token if guest access is off. `scripts/fetch-engine.sh --from <jar>`
+  installs a jar you already have.
+- **The Docker image** copies `engine/qfarm.jar` from the build context and records the version as
+  the `qfarm.engine.version` label, the `QFARM_ENGINE_VERSION` env var and `engine.version` in
+  `/v1/healthz`.
 
-Old builds eventually fall out of TeamCity's artifact retention, at which point that pin no longer
-resolves — mirror the jar elsewhere if a build has to stay reproducible for longer than that.
+To move to a new engine:
+
+1. Update all of `engine.properties`.
+2. Run `scripts/fetch-engine.sh` and `./gradlew test`. `EngineContractTest` runs the new jar and fails
+   if a flag the server forwards is gone or a report it parses changed shape.
+3. Compare `java -jar engine/qfarm.jar {search,validate,check} --help` with the previous version for
+   new flags and changed defaults, and update `model/Params.kt` and "Notes on the engine".
+
+## Build and deploy
+
+TeamCity builds a self-contained deploy bundle from `.teamcity/settings.kts` (versioned settings,
+Kotlin DSL). The build configuration has:
+
+- an artifact dependency on the engine build named in `engine.properties`, which records the engine
+  build in every bundle and protects it from cleanup;
+- steps: install the engine (checksum-verified), `./gradlew clean test` (including the contract
+  test), then `scripts/build-bundle.sh`;
+- artifact `dist/qfarm-mcp-<version>-<git sha>+engine-<engine>-<arch>.tar.gz`.
+
+Agent requirements: Linux, Docker with buildx, and JDK 21 (parameter `jdk21.home`). `env.PLATFORM`
+selects `linux/amd64` (default) or `linux/arm64` for Graviton instances.
+
+`scripts/build-bundle.sh` runs the same way locally (needs Docker). The bundle holds `images.tar`, with
+the server image (engine baked in) and a digest-pinned `postgres:16`, plus `docker-compose.yml`,
+`.env.example`, `install.sh`, `DEPLOY.md` and a `MANIFEST` of versions and checksums. On the host,
+which needs only Docker, unpack it and run `sudo ./install.sh`. Nothing is pulled from a registry,
+re-running a newer bundle's `install.sh` upgrades in place, and the data volumes are kept. See
+[`deploy/DEPLOY.md`](deploy/DEPLOY.md).
 
 ### Verification scripts
 

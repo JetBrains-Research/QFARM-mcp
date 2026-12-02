@@ -67,12 +67,16 @@ data class ParamSpec(
 /**
  * The `search` parameter catalogue.
  *
- * Verified against `java -jar qfarm-0.1.17.jar search --help`. Note that `--excl-cols` exists in the
+ * Verified against `java -jar qfarm-0.1.23.jar search --help`. Note that `--excl-cols` exists in the
  * engine CLI although it is absent from the build spec's table, and that `--roc-comp` also accepts
  * the long spellings (`child`, `child-plus-parent`, `merge`) — the short forms below are canonical.
  *
- * 0.1.17 added `--seed` to both `search` and `validate`; it is not published as a tunable here, so
- * every run uses the engine's default of 42 and stays reproducible.
+ * `--seed` (in `search` and `validate` since 0.1.17) is not published as a tunable, so every run uses
+ * the engine's default of 42. Since the evolutions run on several threads, 0.1.23 documents that two
+ * runs with the same seed can still give slightly different trees: runs are close, not bit-identical.
+ *
+ * 0.1.23 added an early-stop criterion to every evolution (`--stop-window`, `--stop-std-*`); the
+ * `--evo-*-gen` values are now caps rather than fixed generation counts.
  */
 object SearchParams {
     val RHS = ParamSpec(
@@ -127,12 +131,16 @@ object SearchParams {
             "Maximum children of the root node.", min = 1.0,
         ),
         ParamSpec(
-            "evo_cheap_pop", "--evo-cheap-pop", ParamType.INTEGER, JsonPrimitive(100),
-            "NSGA-II population size for the cheap (screening) evolution phase.", min = 2.0,
+            "evo_cheap_pop", "--evo-cheap-pop", ParamType.INTEGER, JsonPrimitive(200),
+            "NSGA-II population size for the cheap (screening) evolution phase. At least 150: the " +
+                "engine's early-stop rule is not safe for smaller populations. Use 150 for very wide " +
+                "datasets (thousands of columns), where cheap evolutions dominate the run time.",
+            min = 150.0,
         ),
         ParamSpec(
             "evo_cheap_gen", "--evo-cheap-gen", ParamType.INTEGER, JsonPrimitive(100),
-            "Generations for the cheap evolution phase.", min = 1.0,
+            "Maximum generations for the cheap evolution phase; the stop criterion may end it earlier.",
+            min = 1.0,
         ),
         ParamSpec(
             "evo_full_pop", "--evo-full-pop", ParamType.INTEGER, JsonPrimitive(500),
@@ -140,7 +148,41 @@ object SearchParams {
         ),
         ParamSpec(
             "evo_full_gen", "--evo-full-gen", ParamType.INTEGER, JsonPrimitive(500),
-            "Generations for the full evolution phase.", min = 1.0,
+            "Maximum generations for the full evolution phase; the stop criterion may end it earlier.",
+            min = 1.0,
+        ),
+        // The stop criterion (0.1.23). Each evolution ends once the standard deviation of d -- the
+        // largest crowding distance on the first front -- over the last stop_window generations is at
+        // most max(stop_std_limit, stop_std_per_pop / population), or at most stop_std_fixed.
+        ParamSpec(
+            "stop_window", "--stop-window", ParamType.INTEGER, JsonPrimitive(40),
+            "Stop-criterion window: consecutive generations over which the largest crowding distance " +
+                "on the first front must be stable. An evolution cannot stop before this generation.",
+            min = 1.0,
+        ),
+        // The three std limits have no server default on purpose: the server forwards non-null
+        // defaults, and sending --stop-std-limit / --stop-std-per-pop by default would make every
+        // caller-supplied stop_std_fixed an engine error. Left out, the engine applies its own.
+        ParamSpec(
+            "stop_std_limit", "--stop-std-limit", ParamType.NUMBER, null,
+            "Fixed part and lower bound of the stop limit: an evolution stops once the standard " +
+                "deviation of the crowding distance over the window is at most " +
+                "max(stop_std_limit, stop_std_per_pop / population). Engine default 0.02. " +
+                "Cannot be combined with stop_std_fixed.",
+            min = 0.0,
+        ),
+        ParamSpec(
+            "stop_std_per_pop", "--stop-std-per-pop", ParamType.NUMBER, null,
+            "Population-scaled part of the stop limit (see stop_std_limit). Engine default 7.0, which " +
+                "gives a limit of 0.035 at population 200 and 0.02 from 350 up. " +
+                "Cannot be combined with stop_std_fixed.",
+            min = 0.0,
+        ),
+        ParamSpec(
+            "stop_std_fixed", "--stop-std-fixed", ParamType.NUMBER, null,
+            "One fixed stop limit for every population instead of the formula. " +
+                "Cannot be combined with stop_std_limit or stop_std_per_pop.",
+            min = 0.0,
         ),
         ParamSpec(
             "prob_mutation", "--prob-mutation", ParamType.NUMBER, JsonPrimitive(0.75),
@@ -157,7 +199,9 @@ object SearchParams {
         ),
         ParamSpec(
             "roc_comp", "--roc-comp", ParamType.ENUM, JsonPrimitive("m"),
-            "ROC comparison mode: c = child only, cp = child plus parent, m = merge.",
+            "ROC comparison mode: c = child front only, cp = child and parent fronts, m = Pareto " +
+                "front of the merged child and parent solutions. The engine's own default is cp; " +
+                "this server defaults to m.",
             allowed = listOf("c", "cp", "m"),
         ),
         ParamSpec(
@@ -274,6 +318,23 @@ data class RangeSpec(
 )
 
 private val RANGE_SEPARATOR = Regex("\\.\\.|,")
+
+/**
+ * `--stop-std-fixed` replaces the stop-limit formula, so the engine refuses it next to either of the
+ * formula's two terms. Checked here so the caller hears about it before a worker slot is taken.
+ */
+fun checkStopCriterion(args: JsonObject) {
+    if (readParam(args, SearchParams.byName("stop_std_fixed")!!) == null) return
+    val clashing = listOf("stop_std_limit", "stop_std_per_pop")
+        .filter { readParam(args, SearchParams.byName(it)!!) != null }
+    if (clashing.isNotEmpty()) {
+        fail(
+            ErrorCode.INVALID_ARGUMENT,
+            "Parameter 'stop_std_fixed' cannot be combined with ${clashing.joinToString(" or ") { "'$it'" }}: " +
+                "it replaces the max(stop_std_limit, stop_std_per_pop / population) formula.",
+        )
+    }
+}
 
 /**
  * Enforces the "exactly one of rhs_range / rhs_range_percentile" rule that the MCP SDK's typed

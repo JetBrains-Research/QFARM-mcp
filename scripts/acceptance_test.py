@@ -133,7 +133,7 @@ def main():
         "name": "acceptance",
         "max_depth": 3,
         "max_first_children": 4,
-        "evo_cheap_pop": 60,
+        "evo_cheap_pop": 150,  # the engine's stop rule needs >= 150; the server enforces it
         "evo_cheap_gen": 40,
         "evo_full_pop": 150,
         "evo_full_gen": 80,
@@ -256,6 +256,17 @@ def main():
     )
     validation_uuid = vres.get("validation_uuid")
 
+    # validation_stats is parsed out of validation_summary.txt, whose layout changed in 0.1.23; a
+    # parser that no longer recognises the rows leaves every statistic empty rather than failing.
+    vstats = vres.get("validation_stats") or {}
+    check(
+        "validation_stats are parsed from the engine's validation report",
+        vstats.get("pass_rate") is not None
+        and (vstats.get("roc_pvalue") or {}).get("min") is not None,
+        f"pass_rate={vstats.get('pass_rate')} roc_pvalue={vstats.get('roc_pvalue')} "
+        f"failure_reasons={vstats.get('failure_reasons')}",
+    )
+
     if validation_uuid:
         status, blob = http_status(f"{base}/v1/validations/{validation_uuid}/archive.zip")
         vnames = []
@@ -310,7 +321,7 @@ def main():
         "qfarm.search",
         {"upload_uuid": upload_a, "rhs": "y", "rhs_range_percentile": "90,100", "max_width": 0,
          "rand_auc_cols": 50, "evo_cheap_gen": 2, "evo_full_gen": 2,
-         "evo_cheap_pop": 10, "evo_full_pop": 10},
+         "evo_cheap_pop": 150, "evo_full_pop": 10},
     )
     job_uuid = structured(err).get("job_uuid")
     jar_error = None

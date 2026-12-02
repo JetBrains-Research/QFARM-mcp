@@ -21,6 +21,7 @@ import qfarm.mcp.model.QfarmJsonPretty
 import qfarm.mcp.model.RangeSpec
 import qfarm.mcp.model.SearchParams
 import qfarm.mcp.model.SearchResult
+import qfarm.mcp.model.checkStopCriterion
 import qfarm.mcp.model.fail
 import qfarm.mcp.model.parseRangeSpec
 import qfarm.mcp.model.readParam
@@ -73,6 +74,7 @@ class SearchTool(private val ctx: ToolContext) {
         }
 
         val range = parseRangeSpec(args)
+        checkStopCriterion(args)
         checkTargetWithEngine(upload, rhs, range)
         val cliArgs = buildCliArgs(rhs, range, args)
         val paramsUsed = buildParamsUsed(uploadUuid, rhs, range, args)
@@ -93,8 +95,8 @@ class SearchTool(private val ctx: ToolContext) {
      * slot and a JVM are committed to the search.
      *
      * The server used to re-derive this itself, counting the rows in range with a streaming pass of
-     * its own. 0.1.17 does the same work internally and reports it in its own words, so the answer
-     * now comes from the thing that will actually run the search — and percentile ranges, which the
+     * its own. The engine's `check` (since 0.1.17) does the same work internally and reports it in
+     * its own words, so the answer now comes from the thing that will actually run the search — and percentile ranges, which the
      * server could not safely re-derive, are covered too.
      *
      * The warnings promoted to errors are the two degenerate target ranges — one that selects no row

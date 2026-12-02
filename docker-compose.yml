@@ -1,7 +1,10 @@
+# Development compose: builds the image from this checkout. The engine jar must already be at
+# engine/qfarm.jar (run scripts/fetch-engine.sh once); the pin lives in .teamcity/engine.properties.
 # Both services run the same image, so they must build it identically -- differing build args would
-# produce two images and two engine downloads. The engine jar's TeamCity pin lives in the Dockerfile;
-# override TC_URL / QFARM_BUILD_ID / QFARM_SHA256 in .env only to test an unreleased engine build.
-# The engine jar is fetched as TeamCity's guest user, so the build needs no token or secret.
+# produce two images. For deployment, use the bundle from scripts/build-bundle.sh instead, whose
+# compose file (deploy/docker-compose.yml) runs prebuilt images and has the same settings.
+#
+# Sizing and limits come from .env (see .env.example); the values after ':-' are the defaults.
 x-build: &build
   context: .
 
@@ -25,16 +28,16 @@ services:
       #                 only the cgroup quota does. Above the real core count it just oversubscribes.
       #   JOB_MEMORY -> -Xmx. A ceiling, not a reservation. Past the container limit the JVM is
       #                 OOM-killed mid-run rather than collecting garbage, so the job dies uncleanly.
-      JOB_CPUS: "12"                   # becomes -XX:ActiveProcessorCount on each engine JVM
-      JOB_MEMORY: "12g"               # becomes -Xmx on each engine JVM
+      JOB_CPUS: ${JOB_CPUS:-12}                  # becomes -XX:ActiveProcessorCount on each engine JVM
+      JOB_MEMORY: ${JOB_MEMORY:-12g}             # becomes -Xmx on each engine JVM
 
-      RETENTION_DAYS: "30"
-      MAX_CONCURRENT_JOBS: "2"
-      JOB_TIMEOUT_SEC: "3600"
-      MAX_UPLOAD_MB: "256"
-      ALLOWED_ORIGINS: "*"            # auth deferred; restrict + enable TLS before non-LAN use
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-2}
+      JOB_TIMEOUT_SEC: ${JOB_TIMEOUT_SEC:-3600}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-256}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}     # auth deferred; restrict + enable TLS before non-LAN use
       # Address clients should use for archive downloads; async jobs have no request to infer it from.
-      PUBLIC_BASE_URL: "http://localhost:8080"
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
     volumes: ["qfarm-data:/data"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -45,7 +48,7 @@ services:
     # On Docker Desktop these cannot exceed the Linux VM's own allocation (see `docker info`);
     # a larger limit is unenforceable and the VM OOM-kills the JVM instead.
     deploy:
-      resources: { limits: { cpus: "12", memory: 12g } }   # whole-container ceiling, shared by all jobs
+      resources: { limits: { cpus: "${CONTAINER_CPUS:-12}", memory: "${CONTAINER_MEMORY:-12g}" } }   # whole-container ceiling, shared by all jobs
     restart: unless-stopped
 
   postgres:
@@ -67,7 +70,7 @@ services:
     environment:
       METADATA_DB_URL: postgresql://qfarm:${DB_PASSWORD}@postgres:5432/qfarm
       STORAGE_DIR: /data
-      RETENTION_DAYS: "30"
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
       REAPER_INTERVAL_SEC: "86400"
     volumes: ["qfarm-data:/data"]     # shares file storage so it can delete expired files
     depends_on:

@@ -12,25 +12,6 @@ COPY db ./db
 COPY src ./src
 RUN gradle --no-daemon shadowJar
 
-# ---- engine ---------------------------------------------------------------
-# The QFARM engine jar, pulled from a pinned TeamCity build rather than vendored into the repo.
-# Bump QFARM_BUILD_ID, QFARM_ARTIFACT and QFARM_SHA256 together -- the artifact is published under its
-# version, so the file name moves with the build id; the checksum is what actually pins it, since
-# TeamCity artifacts can be re-uploaded or cleaned out from under us.
-# The `builds/id:N` locator is immutable; `lastSuccessful` and tags re-resolve, which defeats the point.
-# The `/guestAuth/` URL prefix runs the request as TeamCity's guest user, so no token is needed:
-# the engine build is public. Switch back to `/httpAuth/` + a token only if guest access is disabled.
-FROM curlimages/curl:8.11.1 AS engine
-ARG TC_URL=https://teamcity.jetbrains.com
-ARG QFARM_BUILD_ID=6457381
-ARG QFARM_ARTIFACT=qfarm-0.1.17.jar
-ARG QFARM_SHA256=762f63ab9f016eb990a35fce2c804a16764a4ed591621d5eb64fa1bdd8fe6490
-WORKDIR /tmp
-RUN curl -fsSL --retry 3 --retry-all-errors \
-      -o qfarm.jar \
-      "${TC_URL}/guestAuth/app/rest/builds/id:${QFARM_BUILD_ID}/artifacts/content/${QFARM_ARTIFACT}" \
- && echo "${QFARM_SHA256}  qfarm.jar" | sha256sum -c -
-
 # ---- runtime --------------------------------------------------------------
 # The JDK image, not -jre: the engine's GA library (Jenetics) asks RandomGeneratorFactory for
 # "L64X256MixRandom", which lives in the `jdk.random` module. The Temurin JRE image is jlink'd without
@@ -44,14 +25,26 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/build/libs/qfarm-mcp-all.jar /opt/qfarm-mcp.jar
-COPY --from=engine /tmp/qfarm.jar /opt/qfarm/qfarm.jar
 
-# Re-declared: ARGs do not cross stage boundaries. Records which engine build is baked in, so a
-# running container can be traced back to a TeamCity build with `docker inspect`.
-ARG QFARM_BUILD_ID
-LABEL qfarm.engine.build-id="${QFARM_BUILD_ID}"
+# The QFARM engine, pinned in .teamcity/engine.properties. It is not downloaded here: it must already be at
+# engine/qfarm.jar in the build context -- put there by TeamCity's artifact dependency in CI, or by
+# scripts/fetch-engine.sh locally -- and scripts/build-bundle.sh checks its sha256 before building.
+# --chmod: the server runs as an unprivileged user, and a jar fetched via mktemp is 0600 on the host.
+# The directory is created first because COPY --chmod would apply the same 0644 to the parent it
+# creates, leaving it untraversable.
+RUN mkdir -p /opt/qfarm
+COPY --chmod=0644 engine/qfarm.jar /opt/qfarm/qfarm.jar
 
-ENV STORAGE_DIR=/data \
+# Traceability: which server commit and which engine version are baked in (`docker inspect`, and the
+# engine version is also reported by /v1/healthz). build-bundle.sh fills these in from git and
+# .teamcity/engine.properties.
+ARG QFARM_VERSION=unknown
+ARG GIT_SHA=unknown
+LABEL qfarm.engine.version="${QFARM_VERSION}" \
+      org.opencontainers.image.revision="${GIT_SHA}"
+
+ENV QFARM_ENGINE_VERSION=${QFARM_VERSION} \
+    STORAGE_DIR=/data \
     QFARM_JAR_PATH=/opt/qfarm/qfarm.jar \
     BIND_HOST=0.0.0.0 \
     PORT=8080

@@ -26,7 +26,7 @@ args = {
     "max_depth": 4,
     "max_children": 2,
     "max_first_children": 5,
-    "evo_cheap_pop": 100,
+    "evo_cheap_pop": 150,
     "evo_cheap_gen": 100,
     "evo_full_pop": 500,
     "evo_full_gen": 500,

@@ -18,7 +18,8 @@ import qfarm.mcp.runner.StdoutMarkers
 /**
  * Turns a running job into the progress snapshot served by `tasks/get` and `get_job_status`.
  *
- * §8 of the build spec assumes the engine flushes `log.jsonl` incrementally. qfarm 0.1.17 does not:
+ * §8 of the build spec assumes the engine flushes `log.jsonl` incrementally. qfarm does not (checked
+ * on 0.1.17 and again on 0.1.23, whose new `tree.jsonl` is likewise written only at the end):
  * `RuleTreeJsonWriter.append` flushes on every call, but the collector only calls it once the run is
  * over, so the file holds nothing but the metadata record for the whole search. Verified directly —
  * a 12-second run left the file at 644 bytes until the final second, then wrote three rule records

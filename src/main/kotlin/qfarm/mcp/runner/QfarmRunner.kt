@@ -369,7 +369,7 @@ data class PreflightResult(val ok: Boolean, val error: String?)
 /**
  * Live state scraped from the engine's console output.
  *
- * This is the server's only real-time window into a run. qfarm 0.1.17 still buffers its `log.jsonl`
+ * This is the server's only real-time window into a run. qfarm (through 0.1.23) still buffers its `log.jsonl`
  * rule records and writes them all at completion — the `createdAt` field records when a node was
  * created, not when it reached the file — so tailing that file, as §8 of the build spec hopes, yields
  * nothing until the run is over. stdout, by contrast, is written continuously and names every unit of
@@ -378,7 +378,8 @@ data class PreflightResult(val ok: Boolean, val error: String?)
  * The engine prints no per-line timings, so each line is stamped with the elapsed time at the moment
  * it arrives; that is what turns `cheap_phase_sec` / `full_phase_sec` into real numbers.
  *
- * 0.1.17 added a repeated `QFARM PROGRESS` block that does carry a completion estimate:
+ * 0.1.17 added a repeated `QFARM PROGRESS` block that does carry a completion estimate (unchanged in
+ * 0.1.23):
  *
  * ```
  * Stage       : TREE_SEARCH

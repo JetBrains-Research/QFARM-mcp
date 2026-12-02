@@ -203,7 +203,8 @@ object LogParser {
         val fullGen = log.hyperInt("maxGenFull")
 
         // The engine reports no evaluation counter, so this is population x generations x invocation
-        // count — an upper bound that tracks the real cost closely enough to compare runs.
+        // count — an upper bound. Since 0.1.23 the generation counts are caps that the stop criterion
+        // usually cuts short, so the bound is looser; tree.jsonl records the generations actually run.
         val evaluations = if (cheapPop != null && cheapGen != null && fullPop != null && fullGen != null) {
             m.cheapInvocations.toLong() * cheapPop * cheapGen + m.fullInvocations.toLong() * fullPop * fullGen
         } else {
@@ -226,38 +227,76 @@ object LogParser {
 
     // -- validation_summary.txt ---------------------------------------------
 
-    private val LEADING_COLUMNS = Regex("""^\s*(\d+)\s+(\d+|-)\s+(.*)$""")
+    /** Up to 0.1.17: `ID  Pn  ROC p  AUC  area  dist  status  plots`. */
+    private val ID_COLUMNS = Regex("""^\s*(\d+)\s+(\d+|-)\s+(.*)$""")
+
+    /**
+     * From 0.1.23: `Tree  ROC p  AUC  dist  status  plots`, the node ids replaced by the same box-drawn
+     * tree as `final_rules_summary.txt` — `START`, then one `├──` / `└──` per node, indented four
+     * columns per level under `│` rails.
+     */
+    private val TREE_COLUMNS = Regex("""^(\s*START\b|[│ ]*[├└]──)(.*)$""")
+    private const val TREE_INDENT = 4
+
     private val NUMBER = Regex("""[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?""")
 
     /**
-     * Reads the engine's validation report.
+     * Reads the engine's validation report, in either of the two layouts the engine has printed.
      *
      * The rightmost column holds sparkline plots full of spaces, so the row is split on the status
-     * token instead of on whitespace: everything before it is the fixed numeric prefix
-     * (`ROC p`, `AUC`, `area`, `dist`), everything after it is decoration.
+     * token instead of on whitespace: everything before it is the fixed numeric prefix, everything
+     * after it is decoration. The prefix is `ROC p, AUC, area, dist` in the id layout and
+     * `ROC p, AUC, dist` in the tree layout, which dropped `area`.
+     *
+     * The tree layout prints no ids, so they are rebuilt from the drawing: rows come in the same
+     * depth-first order as `final_rules_table.csv`, START is node 1, and a node's parent is the
+     * nearest preceding row one level up — which reproduces that table's `nID` / `pnID`.
      */
     fun parseValidationSummary(path: Path): List<ValidationRow> {
         if (!path.exists()) return emptyList()
+        val lastIdAtDepth = mutableMapOf<Int, Int>()
+        var nextId = 1
+
         return path.readText().lines().mapNotNull { rawLine ->
             val line = stripAnsi(rawLine)
-            val m = LEADING_COLUMNS.find(line) ?: return@mapNotNull null
-            val rest = m.groupValues[3]
+            val byId = ID_COLUMNS.find(line)
+            val byTree = if (byId == null) TREE_COLUMNS.find(line) else null
+            val rest = (byId ?: byTree)?.groupValues?.get(if (byId != null) 3 else 2) ?: return@mapNotNull null
+
             val status = VALIDATION_STATUSES.firstOrNull { Regex("""\b$it\b""").containsMatchIn(rest) }
                 ?: return@mapNotNull null
-            val prefix = rest.substringBefore(status)
-            val numbers = NUMBER.findAll(prefix).map { it.value.toDouble() }.toList()
+            val numbers = NUMBER.findAll(rest.substringBefore(status)).map { it.value.toDouble() }.toList()
             val isRoot = rest.substringAfter(status).contains("START")
 
-            ValidationRow(
-                nodeId = m.groupValues[1].toInt(),
-                parentId = m.groupValues[2].toIntOrNull(),
-                rocPValue = numbers.getOrNull(0).takeIf { numbers.size >= 4 },
-                auc = numbers.getOrNull(1).takeIf { numbers.size >= 4 },
-                area = numbers.getOrNull(2).takeIf { numbers.size >= 4 },
-                distance = numbers.getOrNull(3).takeIf { numbers.size >= 4 },
-                status = status,
-                isRoot = isRoot,
-            )
+            if (byId != null) {
+                val complete = numbers.size >= 4
+                ValidationRow(
+                    nodeId = byId.groupValues[1].toInt(),
+                    parentId = byId.groupValues[2].toIntOrNull(),
+                    rocPValue = numbers.getOrNull(0).takeIf { complete },
+                    auc = numbers.getOrNull(1).takeIf { complete },
+                    area = numbers.getOrNull(2).takeIf { complete },
+                    distance = numbers.getOrNull(3).takeIf { complete },
+                    status = status,
+                    isRoot = isRoot,
+                )
+            } else {
+                val prefix = byTree!!.groupValues[1]
+                val depth = if (prefix.trim() == "START") 0 else prefix.indexOfFirst { it == '├' || it == '└' } / TREE_INDENT + 1
+                val id = nextId++
+                lastIdAtDepth[depth] = id
+                val complete = numbers.size >= 3
+                ValidationRow(
+                    nodeId = id,
+                    parentId = if (depth == 0) null else lastIdAtDepth[depth - 1],
+                    rocPValue = numbers.getOrNull(0).takeIf { complete },
+                    auc = numbers.getOrNull(1).takeIf { complete },
+                    area = null,
+                    distance = numbers.getOrNull(2).takeIf { complete },
+                    status = status,
+                    isRoot = isRoot,
+                )
+            }
         }
     }
 

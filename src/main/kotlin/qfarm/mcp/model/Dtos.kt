@@ -141,8 +141,9 @@ data class RuntimeStats(
     @SerialName("peak_memory_mb") val peakMemoryMb: Double?,
     @SerialName("jar_exit_code") val jarExitCode: Int,
     /**
-     * Always null: qfarm 0.1.17 does have a `--seed` flag, but the server never passes it, so every
-     * run uses the engine's own default and there is no per-run seed to report.
+     * Always null: qfarm has a `--seed` flag (since 0.1.17), but the server never passes it, so every
+     * run uses the engine's own default and there is no per-run seed to report. Even at a fixed seed
+     * the multi-threaded evolutions can give slightly different trees (documented since 0.1.23).
      */
     val seed: Int?,
 )

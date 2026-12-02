@@ -63,6 +63,8 @@ fun Route.qfarmRestRoutes(ctx: ToolContext) {
                             put("ok", preflight?.ok)
                             put("error", preflight?.error)
                             put("jar", ctx.config.qfarmJarPath.toString())
+                            // Baked into the image from engine.properties; null when run outside it.
+                            put("version", System.getenv("QFARM_ENGINE_VERSION"))
                         },
                     )
                 },

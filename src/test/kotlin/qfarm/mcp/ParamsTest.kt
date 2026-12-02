@@ -11,6 +11,7 @@ import kotlin.test.assertTrue
 import qfarm.mcp.model.ErrorCode
 import qfarm.mcp.model.QfarmException
 import qfarm.mcp.model.SearchParams
+import qfarm.mcp.model.checkStopCriterion
 import qfarm.mcp.model.parseRangeSpec
 import qfarm.mcp.model.readParam
 
@@ -113,15 +114,46 @@ class ParamsTest {
 
     @Test
     fun `the catalogue covers every flag of the engine's search sub-command`() {
-        // From `java -jar qfarm-0.1.17.jar search --help`, minus --data (which the upload supplies)
-        // and --seed (left at the engine's own default, so runs stay reproducible).
+        // From `java -jar qfarm-0.1.23.jar search --help`, minus --data (which the upload supplies)
+        // and --seed (left at the engine's own default).
         val engineFlags = setOf(
             "--rhs", "--rhs-range", "--rhs-range-percentile", "--name", "--excl-cols",
             "--min-support", "--max-support", "--max-depth", "--max-children", "--max-first-children",
             "--evo-cheap-pop", "--evo-cheap-gen", "--evo-full-pop", "--evo-full-gen",
             "--prob-mutation", "--std-mutation", "--alpha-threshold", "--max-width",
             "--roc-comp", "--rand-auc-cols",
+            "--stop-window", "--stop-std-limit", "--stop-std-per-pop", "--stop-std-fixed",
         )
         assertEquals(engineFlags, SearchParams.ALL.map { it.cliFlag }.toSet())
+    }
+
+    @Test
+    fun `evo_cheap_pop defaults to the engine's 200 and refuses populations the stop rule cannot handle`() {
+        val pop = SearchParams.TUNABLES.single { it.name == "evo_cheap_pop" }
+        assertEquals("200", pop.default.toString())
+        assertEquals("150", readParam(args { put("evo_cheap_pop", 150) }, pop))
+        assertEquals(
+            ErrorCode.INVALID_ARGUMENT,
+            assertFailsWith<QfarmException> { readParam(args { put("evo_cheap_pop", 100) }, pop) }.code,
+        )
+    }
+
+    @Test
+    fun `stop_std_fixed replaces the formula and cannot be combined with its terms`() {
+        checkStopCriterion(args { put("stop_std_fixed", 0.03) })
+        checkStopCriterion(args { put("stop_std_limit", 0.01); put("stop_std_per_pop", 5.0) })
+
+        val e = assertFailsWith<QfarmException> {
+            checkStopCriterion(args { put("stop_std_fixed", 0.03); put("stop_std_per_pop", 5.0) })
+        }
+        assertEquals(ErrorCode.INVALID_ARGUMENT, e.code)
+        assertTrue("stop_std_per_pop" in e.message, e.message)
+    }
+
+    @Test
+    fun `the std limits carry no server default so they never collide with stop_std_fixed`() {
+        listOf("stop_std_limit", "stop_std_per_pop", "stop_std_fixed").forEach { name ->
+            assertNull(SearchParams.byName(name)!!.default, name)
+        }
     }
 }
