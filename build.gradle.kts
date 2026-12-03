@@ -5,7 +5,7 @@ plugins {
     application
 }
 
-group = "qfarm.mcp"
+group = "org.jetbrains.bio.qfarm.mcp"
 version = "0.1.0"
 
 repositories {
@@ -47,7 +47,7 @@ dependencies {
 }
 
 application {
-    mainClass.set("qfarm.mcp.MainKt")
+    mainClass.set("org.jetbrains.bio.qfarm.mcp.MainKt")
 }
 
 // The SQL migration lives at the repository root (as the build spec lays it out) but has to travel
