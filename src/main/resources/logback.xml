@@ -7,7 +7,7 @@
   <logger name="io.netty" level="WARN"/>
   <logger name="io.ktor" level="INFO"/>
   <logger name="com.zaxxer.hikari" level="WARN"/>
-  <logger name="qfarm.mcp" level="${QFARM_LOG_LEVEL:-INFO}"/>
+  <logger name="org.jetbrains.bio.qfarm.mcp" level="${QFARM_LOG_LEVEL:-INFO}"/>
   <root level="INFO">
     <appender-ref ref="STDOUT"/>
   </root>

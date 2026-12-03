@@ -56,6 +56,6 @@ VOLUME /data
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-  CMD ["/opt/java/openjdk/bin/java", "-XX:+UseSerialGC", "-cp", "/opt/qfarm-mcp.jar", "qfarm.mcp.HealthCheckKt"]
+  CMD ["/opt/java/openjdk/bin/java", "-XX:+UseSerialGC", "-cp", "/opt/qfarm-mcp.jar", "org.jetbrains.bio.qfarm.mcp.HealthCheckKt"]
 
 ENTRYPOINT ["java","-jar","/opt/qfarm-mcp.jar"]

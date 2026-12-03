@@ -403,7 +403,7 @@ qfarm-mcp/
 ├── deploy/                             compose file, env template, install.sh, DEPLOY.md for bundles
 ├── engine/qfarm.jar                    the QFARM engine; not in git, see "Engine jar" below
 ├── scripts/                            fetch-engine, build-bundle, acceptance test, MCP client, probes
-└── src/main/kotlin/qfarm/mcp/
+└── src/main/kotlin/org/jetbrains/bio/qfarm/mcp/
     ├── Main.kt                         entrypoint; --reaper / --reap-once select reaper mode
     ├── HealthCheck.kt                  container HEALTHCHECK entrypoint
     ├── server/McpServer.kt             tool + resource registration, capabilities

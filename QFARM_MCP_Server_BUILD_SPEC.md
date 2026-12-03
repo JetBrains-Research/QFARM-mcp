@@ -106,7 +106,7 @@ qfarm-mcp/
 ├── .env.example                      # DB_PASSWORD, etc.
 ├── db/migrations/V1__init.sql        # PostgreSQL schema (§6)
 ├── qfarm.jar                         # the existing QFARM engine (copied into the image)
-└── src/main/kotlin/qfarm/mcp/
+└── src/main/kotlin/org/jetbrains/bio/qfarm/mcp/
     ├── Main.kt                       # entrypoint; --reaper switch selects reaper mode
     ├── server/McpServer.kt           # Server + addTool registrations
     ├── server/RestRoutes.kt          # /v1/uploads, /v1/results/{uuid}/archive.zip, ...
