@@ -18,7 +18,7 @@ import org.jetbrains.bio.qfarm.mcp.runner.StdoutMarkers
 /**
  * Turns a running job into the progress snapshot served by `tasks/get` and `get_job_status`.
  *
- * §8 of the build spec assumes the engine flushes `log.jsonl` incrementally. qfarm does not (checked
+ * Tailing `log.jsonl` would need the engine to flush it incrementally. qfarm does not (checked
  * on 0.1.17 and again on 0.1.23, whose new `tree.jsonl` is likewise written only at the end):
  * `RuleTreeJsonWriter.append` flushes on every call, but the collector only calls it once the run is
  * over, so the file holds nothing but the metadata record for the whole search. Verified directly —
@@ -35,7 +35,7 @@ import org.jetbrains.bio.qfarm.mcp.runner.StdoutMarkers
  * - **validate**: `progress` counts rules re-evaluated, against a `total` known up front.
  *
  * Every counter is a running total of work already reported, so the value can only grow — the
- * monotonicity §8 requires holds even though `total` is unknown for a search.
+ * monotonicity MCP progress requires holds even though `total` is unknown for a search.
  */
 class ProgressMonitor(
     private val jobDir: Path,

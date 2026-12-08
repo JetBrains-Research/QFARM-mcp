@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Walks the acceptance checklist of QFARM_MCP_Server_BUILD_SPEC.md §14 against a running server.
+"""The acceptance suite, the server's definition of done, run against a live server.
 
-    python3 scripts/acceptance_test.py http://localhost:8080 path/to/initial.csv path/to/validation.csv
+    python3 test/acceptance_test.py http://localhost:8080 path/to/initial.csv path/to/validation.csv
 
 Exits non-zero if any check fails.
 """
@@ -61,7 +61,7 @@ def structured(result):
 
 
 def tool_error(client, name, args):
-    """Calls a tool expecting a structured §11 error; returns the error code."""
+    """Calls a tool expecting a structured error (README "Errors"); returns the error code."""
     result = client.call_tool(name, args)
     if not result.get("isError"):
         return None
@@ -299,7 +299,7 @@ def main():
         got = tool_error(client, tool, args)
         if got != expected_code:
             bad.append(f"{tool}{args} -> {got}, expected {expected_code}")
-    check("Invalid inputs return the correct §11 error codes", not bad, "; ".join(bad))
+    check("Invalid inputs return the correct error codes", not bad, "; ".join(bad))
 
     status, body = http_status(f"{base}/v1/uploads/{uuid.uuid4()}/profile.json")
     check("Unknown REST id returns 404 with the structured error body",
@@ -372,6 +372,36 @@ def main():
     check("list_parameters returns the parameter catalogue",
           {"rhs", "rhs_range", "rhs_range_percentile", "max_depth", "roc_comp"} <= names_,
           f"{len(cat.get('search', []))} search params, {len(cat.get('validate', []))} validate params")
+
+    # --- engine version: every MCP surface agrees with /v1/healthz ---------
+    # The server takes it from engine.properties packaged in its jar; healthz is the reference.
+    _, health = http_status(f"{base}/v1/healthz")
+    health = json.loads(health)
+    engine_version = health.get("engine", {}).get("version")
+    reported = {
+        "initialize serverInfo.title": engine_version is not None
+        and engine_version in (info.get("serverInfo", {}).get("title") or ""),
+        "initialize instructions": engine_version is not None
+        and engine_version in (info.get("instructions") or ""),
+        "search result": res.get("engine_version") == engine_version,
+        "validation result": vres.get("engine_version") == engine_version,
+        "get_result": again.get("engine_version") == engine_version,
+        "list_parameters": cat.get("engine_version") == engine_version,
+    }
+    check(
+        "MCP reports the engine version (initialize, results, get_result, list_parameters)",
+        bool(engine_version) and all(reported.values()),
+        f"engine={engine_version} missing={[k for k, ok in reported.items() if not ok]}",
+    )
+
+    # The server's version is `<server>-<engine>`, like the dist package, on both MCP and REST.
+    server_version = info.get("serverInfo", {}).get("version") or ""
+    check(
+        "MCP serverInfo.version and healthz report the combined <server>-<engine> version",
+        bool(engine_version) and server_version == health.get("version")
+        and server_version.endswith(f"-{engine_version}") and len(server_version) > len(engine_version) + 1,
+        f"serverInfo.version={server_version} healthz={health.get('version')}",
+    )
 
     # --- 11. cancel ----------------------------------------------------------
     slow = dict(search_args, name="cancel-me", evo_full_gen=4000, evo_full_pop=800,

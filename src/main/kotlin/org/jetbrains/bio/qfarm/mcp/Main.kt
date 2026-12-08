@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory
 import org.jetbrains.bio.qfarm.mcp.jobs.JobManager
 import org.jetbrains.bio.qfarm.mcp.model.Config
 import org.jetbrains.bio.qfarm.mcp.retention.Reaper
+import org.jetbrains.bio.qfarm.mcp.runner.EnginePin
 import org.jetbrains.bio.qfarm.mcp.runner.QfarmRunner
 import org.jetbrains.bio.qfarm.mcp.server.QfarmMcpServer
 import org.jetbrains.bio.qfarm.mcp.server.qfarmRestRoutes
@@ -24,34 +25,26 @@ import org.jetbrains.bio.qfarm.mcp.tools.ToolContext
 private val log = LoggerFactory.getLogger("org.jetbrains.bio.qfarm.mcp.Main")
 
 /**
- * Entry point for both compose services: the HTTP server by default, the retention sweep with
- * `--reaper` (the two share one image, as §4 of the build spec lays out).
+ * Entry point: the HTTP server by default, which also runs the retention sweep on a timer. `--reap-once`
+ * runs a single sweep and exits instead, for an external scheduler or a test.
  */
 fun main(args: Array<String>) {
     val config = Config.fromEnv()
     when {
-        // `--reap-once` sweeps and exits, for an external scheduler (or a test) that owns the cadence.
-        args.contains("--reap-once") -> runReaper(config, once = true)
-        args.contains("--reaper") -> runReaper(config, once = false)
+        args.contains("--reap-once") -> reapOnce(config)
         else -> runServer(config)
     }
 }
 
-private fun runReaper(config: Config, once: Boolean): Unit = runBlocking {
-    val db = MetadataDb(config.metadataDbUrl, poolSize = 2)
-    db.awaitReady()
-    db.migrate()
-    val storage = Storage(config.storageDir)
-    val reaper = Reaper(config, db, storage)
-    if (once) {
-        val report = reaper.sweep()
+/** One retention sweep, then exit. Safe while the server runs: SQLite arbitrates the shared file. */
+private fun reapOnce(config: Config) {
+    MetadataDb(config.metadataDbPath).use { db ->
+        db.migrate()
+        val report = Reaper(config, db, Storage(config.storageDir)).sweep()
         log.info(
             "Single sweep removed {} uploads, {} searches, {} validations, {} job rows",
             report.uploads, report.searches, report.validations, report.jobs,
         )
-        db.close()
-    } else {
-        reaper.runForever()
     }
 }
 
@@ -64,8 +57,7 @@ private fun runServer(config: Config) {
         kotlin.system.exitProcess(2)
     }
 
-    val db = MetadataDb(config.metadataDbUrl)
-    db.awaitReady()
+    val db = MetadataDb(config.metadataDbPath)
     db.migrate()
     val orphans = db.failOrphanedJobs()
     if (orphans > 0) log.warn("Marked {} job(s) left running by a previous process as failed", orphans)
@@ -76,8 +68,7 @@ private fun runServer(config: Config) {
     val ctx = ToolContext(config, db, storage, runner, jobs)
     val mcp = QfarmMcpServer(ctx)
 
-    // In-process retention sweep as well as the dedicated compose service, so a single-container
-    // deployment still honours the TTL.
+    // The retention sweep runs in-process; there is no separate reaper service.
     val reaper = Reaper(config, db, storage)
     val reaperThread = Thread {
         runBlocking { reaper.runForever() }
@@ -93,8 +84,15 @@ private fun runServer(config: Config) {
     Thread {
         val result = runBlocking { runner.preflight(config.storageDir.resolve("jobs")) }
         ctx.enginePreflight = result
+        if (result.matchesPin == false) {
+            log.warn(
+                "{} is not the QFARM {} build pinned in engine.properties (sha256 {}); the engine " +
+                    "version reported by /v1/healthz does not describe it. Run scripts/fetch-engine.sh.",
+                config.qfarmJarPath, EnginePin.version, EnginePin.sha256,
+            )
+        }
         if (result.ok) {
-            log.info("QFARM engine preflight passed")
+            log.info("QFARM engine {} preflight passed", EnginePin.version)
         } else {
             log.error(
                 "QFARM ENGINE PREFLIGHT FAILED — searches will not run: {}. " +

@@ -45,6 +45,7 @@ import org.jetbrains.bio.qfarm.mcp.tools.ToolContext
 import org.jetbrains.bio.qfarm.mcp.tools.requireUploadUuid
 import org.jetbrains.bio.qfarm.mcp.tools.ValidateTool
 import org.jetbrains.bio.qfarm.mcp.tools.toJsonObject
+import org.jetbrains.bio.qfarm.mcp.runner.EnginePin
 
 /** A tool the server exposes, with both its synchronous and its task-augmented entry points. */
 class QfarmTool(
@@ -180,7 +181,7 @@ fun errorResult(body: ErrorBody): CallToolResult {
 
 fun toolNotFound(name: String) = errorResult(ErrorBody(ErrorCode.INVALID_ARGUMENT.name, "Tool '$name' not found"))
 
-/** Renders any failure as the structured error of §11 instead of letting it escape as a transport error. */
+/** Renders any failure as the structured error ([ErrorCode]) instead of letting it escape as a transport error. */
 inline fun guarded(block: () -> CallToolResult): CallToolResult = try {
     block()
 } catch (e: QfarmException) {
@@ -207,7 +208,13 @@ class QfarmMcpServer(private val ctx: ToolContext) {
     val dispatcher = ToolDispatcher(ctx)
 
     val server: Server = Server(
-        serverInfo = Implementation(name = "qfarm-mcp", version = VERSION),
+        // `version` is `<server>-<engine>`, like the dist package; the title and the instructions name
+        // the engine on its own, for people and for the model.
+        serverInfo = Implementation(
+            name = "qfarm-mcp",
+            version = ServerVersion.combined,
+            title = "QFARM (engine ${EnginePin.version})",
+        ),
         options = ServerOptions(
             capabilities = ServerCapabilities(
                 tools = ServerCapabilities.Tools(listChanged = false),
@@ -755,8 +762,6 @@ class QfarmMcpServer(private val ctx: ToolContext) {
     }
 
     companion object {
-        const val VERSION = "0.1.0"
-
         /**
          * Sent to the client on `initialize`. It leads with the upload step because that step happens
          * over REST, outside MCP: nothing in the tool schemas can tell an agent where an `upload_uuid`
@@ -765,6 +770,8 @@ class QfarmMcpServer(private val ctx: ToolContext) {
         fun instructionsFor(ctx: ToolContext): String = """
             QFARM mines quantitative association rules of the form
             `A in [a1,a2] AND B in [b1,b2] AND ... => T in [t1,t2]` from numeric tabular data.
+            This server runs QFARM engine ${EnginePin.version}; every search and validation result
+            records it as `engine_version`.
 
             IMPORTANT — datasets are uploaded over REST, not through MCP. There is no MCP tool that
             takes a file. Every tool here starts from an `upload_uuid`, which you get by POSTing the

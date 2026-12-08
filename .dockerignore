@@ -1,25 +1,8 @@
-.git
-.gradle
-.kotlin
-build
-.idea
-.claude
-__pycache__
-*.pyc
-.DS_Store
-resources/
-some_testing/
-*.md
-!README.md
-.env
-data/
-scripts/*.log
-
-# The engine enters the image only as engine/qfarm.jar (see Dockerfile); keep stray copies out.
-qfarm.jar
-qfarm-*.jar
-*_artifacts.zip
-fresh_mcp_test/
-dist/
-.teamcity/
-deploy/
+# The build context needs only the two jars the Dockerfile copies: their repository paths (development)
+# and their names in the dist package, which ships this file too. Everything else -- sources, build
+# output, .env, data -- stays out of it.
+*
+!build/libs/qfarm-mcp-all.jar
+!engine/qfarm.jar
+!qfarm-mcp.jar
+!qfarm.jar

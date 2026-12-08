@@ -180,6 +180,8 @@ data class SearchResult(
     @SerialName("tree_stats") val treeStats: TreeStats,
     @SerialName("runtime_stats") val runtimeStats: RuntimeStats,
     @SerialName("params_used") val paramsUsed: JsonObject,
+    /** The QFARM engine that produced this result, from engine.properties. */
+    @SerialName("engine_version") val engineVersion: String,
     @SerialName("created_at") val createdAt: String,
     @SerialName("expires_at") val expiresAt: String,
 )
@@ -215,6 +217,8 @@ data class ValidationResult(
     @SerialName("skipped_rules") val skippedRules: List<String>,
     @SerialName("validation_stats") val validationStats: ValidationStats,
     @SerialName("params_used") val paramsUsed: JsonObject,
+    /** The QFARM engine that produced this result, from engine.properties. */
+    @SerialName("engine_version") val engineVersion: String,
     @SerialName("created_at") val createdAt: String,
     @SerialName("expires_at") val expiresAt: String,
 )

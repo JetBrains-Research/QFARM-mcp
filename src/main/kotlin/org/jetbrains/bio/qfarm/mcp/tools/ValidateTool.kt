@@ -31,12 +31,13 @@ import org.jetbrains.bio.qfarm.mcp.runner.RunOutcome
 import org.jetbrains.bio.qfarm.mcp.store.JobRow
 import org.jetbrains.bio.qfarm.mcp.store.Storage
 import org.jetbrains.bio.qfarm.mcp.store.UploadRow
+import org.jetbrains.bio.qfarm.mcp.runner.EnginePin
 
 /**
  * Capability 3 — validate a previous search's rules on a second dataset.
  *
  * The engine validates whatever rules it is handed and marks anything it cannot resolve as `MISSING`.
- * The build spec asks for the narrowing to happen server-side instead, so the intersection of numeric
+ * The narrowing happens server-side instead, so the intersection of numeric
  * columns is computed here and out-of-scope rules are reported as `SKIPPED_MISSING_COLUMN` without
  * ever reaching the engine.
  */
@@ -233,6 +234,7 @@ class ValidateTool(private val ctx: ToolContext) {
             put("search_uuid", searchUuid)
             put("upload_uuid", upload.uploadUuid)
             put("created_at", createdAt.toString())
+            put("engine_version", EnginePin.version)
             put("params_used", paramsUsed)
             put("common_columns", buildJsonArray { intersection.common.forEach { add(JsonPrimitive(it)) } })
             put("initial_only_columns", buildJsonArray { intersection.initialOnly.forEach { add(JsonPrimitive(it)) } })
@@ -278,6 +280,7 @@ class ValidateTool(private val ctx: ToolContext) {
             skippedRules = intersection.skippedRules,
             validationStats = stats,
             paramsUsed = paramsUsed,
+            engineVersion = EnginePin.version,
             createdAt = createdAt.toString(),
             expiresAt = ctx.expiresAt(createdAt).toString(),
         )

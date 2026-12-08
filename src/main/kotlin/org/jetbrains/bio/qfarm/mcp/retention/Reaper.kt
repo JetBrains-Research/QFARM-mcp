@@ -10,7 +10,7 @@ import org.jetbrains.bio.qfarm.mcp.store.MetadataDb
 import org.jetbrains.bio.qfarm.mcp.store.Storage
 
 /**
- * Retention sweep (§12): every artifact lives for `RETENTION_DAYS`, then its files and its row go.
+ * Retention sweep: every artifact lives for `RETENTION_DAYS`, then its files and its row go.
  *
  * Deletion order matters: files first, rows second. A crash between the two leaves an orphaned row
  * whose artifacts are gone — which the lookups already handle, answering 404/410 — whereas the
@@ -64,7 +64,7 @@ class Reaper(
         return db.deleteRows(table, idColumn, ids)
     }
 
-    /** The `--reaper` service loop: sweep, wait `REAPER_INTERVAL_SEC`, repeat. */
+    /** The in-process sweep loop the server runs: sweep, wait `REAPER_INTERVAL_SEC`, repeat. */
     suspend fun runForever() = coroutineScope {
         log.info(
             "Retention reaper started: TTL {} days, sweeping every {}s",

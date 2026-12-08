@@ -189,7 +189,7 @@ class QfarmRunner(private val config: Config) {
     /**
      * Asks the engine itself whether [csv] — and, when supplied, [rhs] and [range] — is usable.
      *
-     * This is `qfarm.jar check`, the sub-command §13 of the build spec asks for and 0.1.17 added. It
+     * This is `qfarm.jar check`, the sub-command 0.1.17 added. It
      * parses and inspects the dataset and stops: no evolution, no random-AUC baseline, no output
      * directory. Everything the server used to infer from a deliberately failed search now comes
      * from the engine's own verdict, in the engine's own words.
@@ -218,8 +218,12 @@ class QfarmRunner(private val config: Config) {
      * the static initialisation of the GA library — so an environment problem is reported once at
      * start-up instead of surfacing as a confusing failure on a user's first upload. This is not
      * hypothetical: on a JRE image without the `jdk.random` module every search dies here.
+     *
+     * It also checks the jar against the pinned checksum, so the engine version the server reports
+     * (from [EnginePin]) is known to describe the engine it actually runs.
      */
     suspend fun preflight(scratchRoot: Path): PreflightResult {
+        val matchesPin = runCatching { EnginePin.matches(config.qfarmJarPath) }.getOrNull()
         val dir = scratchRoot.resolve("preflight")
         return try {
             dir.createDirectories()
@@ -227,12 +231,12 @@ class QfarmRunner(private val config: Config) {
             Files.writeString(csv, "x,y\n1,2\n3,4\n5,7\n")
             val check = checkDataset(dir.resolve("run"), csv, timeoutSec = 120)
             if (check.loadable) {
-                PreflightResult(true, null)
+                PreflightResult(true, null, matchesPin)
             } else {
-                PreflightResult(false, check.errorText)
+                PreflightResult(false, check.errorText, matchesPin)
             }
         } catch (e: Exception) {
-            PreflightResult(false, e.message ?: e::class.simpleName)
+            PreflightResult(false, e.message ?: e::class.simpleName, matchesPin)
         } finally {
             runCatching { dir.toFile().deleteRecursively() }
         }
@@ -363,15 +367,18 @@ class QfarmRunner(private val config: Config) {
     }
 }
 
-/** Whether the QFARM engine is usable in this environment, and why not if it is not. */
-data class PreflightResult(val ok: Boolean, val error: String?)
+/**
+ * Whether the QFARM engine is usable in this environment, and why not if it is not. [matchesPin]
+ * says whether the jar is the build pinned in engine.properties; null if it could not be read.
+ */
+data class PreflightResult(val ok: Boolean, val error: String?, val matchesPin: Boolean? = null)
 
 /**
  * Live state scraped from the engine's console output.
  *
  * This is the server's only real-time window into a run. qfarm (through 0.1.23) still buffers its `log.jsonl`
  * rule records and writes them all at completion — the `createdAt` field records when a node was
- * created, not when it reached the file — so tailing that file, as §8 of the build spec hopes, yields
+ * created, not when it reached the file — so tailing that file for progress yields
  * nothing until the run is over. stdout, by contrast, is written continuously and names every unit of
  * work: each NSGA-II range search, each pruned candidate, each accepted level.
  *

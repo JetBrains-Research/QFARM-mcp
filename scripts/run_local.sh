@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the server straight from the shadow jar against a local PostgreSQL, for development.
+# Runs the server straight from the shadow jar, for development. Needs nothing else running: the
+# metadata is an SQLite file, $STORAGE_DIR/metadata.db.
 # Pass --reap-once to run a single retention sweep instead of starting the server.
-export METADATA_DB_URL="postgresql://qfarm:qfarm@localhost:55432/qfarm"
 export STORAGE_DIR=/tmp/qdata-store
 export QFARM_JAR_PATH="$(cd "$(dirname "$0")/.." && pwd)/engine/qfarm.jar"   # see scripts/fetch-engine.sh
 export PORT=18080

@@ -67,8 +67,7 @@ data class ParamSpec(
 /**
  * The `search` parameter catalogue.
  *
- * Verified against `java -jar qfarm-0.1.23.jar search --help`. Note that `--excl-cols` exists in the
- * engine CLI although it is absent from the build spec's table, and that `--roc-comp` also accepts
+ * Verified against `java -jar qfarm-0.1.23.jar search --help`. Note that `--roc-comp` also accepts
  * the long spellings (`child`, `child-plus-parent`, `merge`) — the short forms below are canonical.
  *
  * `--seed` (in `search` and `validate` since 0.1.17) is not published as a tunable, so every run uses

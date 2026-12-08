@@ -12,8 +12,8 @@ __pycache__/
 .env
 data/
 
-# Engine jars: installed at engine/qfarm.jar by scripts/fetch-engine.sh (TeamCity: artifact
-# dependency); the pin lives in .teamcity/engine.properties. Stray downloads are never committed either.
+# Engine jars: installed at engine/qfarm.jar by scripts/fetch-engine.sh; the pin lives in
+# engine.properties. Stray downloads are never committed either.
 engine/
 qfarm.jar
 qfarm-*.jar

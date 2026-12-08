@@ -37,8 +37,8 @@ data class ProfileStats(
  * The engine (`util/DatasetLoader.kt`) picks its delimiter from the file extension, drops any column
  * holding a non-blank value that will not parse as a double, drops columns that are entirely NaN, and
  * keeps everything else. This profiler reproduces those rules so that `numeric_columns` is exactly the
- * set of attributes a search can use, then adds the per-column statistics and quantiles the build spec
- * asks for.
+ * set of attributes a search can use, then adds the per-column statistics and quantiles a caller
+ * needs to choose a target range.
  *
  * Two passes over the file: the first classifies columns and accumulates streaming statistics, the
  * second fills exactly-sized arrays for the quantiles. That keeps peak memory at eight bytes per

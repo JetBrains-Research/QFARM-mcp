@@ -13,7 +13,7 @@ import org.jetbrains.bio.qfarm.mcp.runner.LogParser
 import org.jetbrains.bio.qfarm.mcp.tools.ValidateTool
 
 /**
- * The column-intersection semantics of §7.4: a rule is validated only when every attribute it uses,
+ * The column-intersection semantics of validate: a rule is validated only when every attribute it uses,
  * and the target, exist as numeric columns in the validation dataset too.
  */
 class ColumnIntersectionTest {

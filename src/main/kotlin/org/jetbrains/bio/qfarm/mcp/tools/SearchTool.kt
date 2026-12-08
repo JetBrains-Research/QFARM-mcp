@@ -33,6 +33,7 @@ import org.jetbrains.bio.qfarm.mcp.runner.RunOutcome
 import org.jetbrains.bio.qfarm.mcp.store.JobRow
 import org.jetbrains.bio.qfarm.mcp.store.Storage
 import org.jetbrains.bio.qfarm.mcp.store.UploadRow
+import org.jetbrains.bio.qfarm.mcp.runner.EnginePin
 
 /**
  * Capability 2 — mine rules on an uploaded dataset.
@@ -280,13 +281,14 @@ class SearchTool(private val ctx: ToolContext) {
         )
         val runtimeStats = LogParser.buildRuntimeStats(logJsonl, outcome)
 
-        // run_meta.json is what §13 of the build spec asks the engine to emit. The engine does not, so
+        // run_meta.json would ideally come from the engine. The engine does not write one, so
         // the server writes it: the archive then carries the resolved parameters and the initial
         // dataset's numeric columns, which is what a later validate needs after the upload expires.
         val runMeta = buildJsonObject {
             put("search_uuid", searchUuid)
             put("upload_uuid", upload.uploadUuid)
             put("created_at", createdAt.toString())
+            put("engine_version", EnginePin.version)
             put("params_used", paramsUsed)
             put("engine_hyperparameters", LogParser.hyperparametersAsJson(logJsonl))
             put("initial_numeric_columns", buildJsonArray { initialNumericColumns.forEach { add(JsonPrimitive(it)) } })
@@ -329,6 +331,7 @@ class SearchTool(private val ctx: ToolContext) {
             treeStats = treeStats,
             runtimeStats = runtimeStats,
             paramsUsed = paramsUsed,
+            engineVersion = EnginePin.version,
             createdAt = createdAt.toString(),
             expiresAt = ctx.expiresAt(createdAt).toString(),
         )

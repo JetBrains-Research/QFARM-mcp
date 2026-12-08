@@ -8,7 +8,7 @@ enum class CheckStatus { READY, WARNING, ERROR }
 /**
  * The parsed report of `qfarm.jar check`.
  *
- * qfarm 0.1.17 added the sub-command §13 of the build spec asks for: it parses and inspects the
+ * qfarm 0.1.17 added the `check` sub-command: it parses and inspects the
  * dataset — column classification, quantiles, discrete columns and, when an RHS is supplied, the
  * target range — without running rule search, evolution, random-AUC generation or validation. It
  * ends with its own verdict:

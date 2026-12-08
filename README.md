@@ -1,519 +1,476 @@
 # QFARM MCP Server
 
-An MCP server that wraps the [QFARM](https://github.com/JetBrains-Research) quantitative
-association-rule-mining engine (`qfarm.jar`) and exposes three capabilities to MCP clients and AI
-agents:
+An MCP server around the [QFARM](https://github.com/JetBrains-Research) quantitative association-rule
+mining engine (`qfarm.jar`). It mines rules of the form `A ∈ [a₁,a₂] ∧ B ∈ [b₁,b₂] ∧ … → T ∈ [t₁,t₂]`
+(the caller fixes the target `T` and its range; NSGA-II optimises the antecedent ranges) and offers:
 
-1. **Profile a dataset** — upload a CSV, get numeric columns with quantiles, non-numeric columns, the
-   complete-row count, the engine's own `check` verdict and warnings, and an `upload_uuid`.
-2. **Search** — mine rules of the form `A ∈ [a₁,a₂] ∧ B ∈ [b₁,b₂] ∧ … → T ∈ [t₁,t₂]` on an uploaded
-   dataset (async), returning the summary text, a results archive, tree and runtime statistics, and a
+1. **Profile** an uploaded CSV: numeric columns with quantiles, non-numeric columns, complete-row
+   count, the engine's own `check` verdict, and an `upload_uuid`.
+2. **Search** (async): mine rules; returns the summary, tree and runtime statistics, an archive and a
    `search_uuid`.
-3. **Validate** — re-evaluate a search's rules on a second dataset over the intersection of common
-   numeric columns (async), returning the summary, an archive and a `validation_uuid`.
+3. **Validate** (async): re-evaluate a search's rules on a second dataset over the numeric columns
+   both share; returns the summary, statistics, an archive and a `validation_uuid`.
 
-Transport is MCP **Streamable HTTP** at `/mcp` (protocol `2025-11-25`, Tasks extension advertised),
-with a companion REST API at `/v1/*` for file transfer. Metadata lives in PostgreSQL, artifacts on a
-files volume, and everything is deleted after `RETENTION_DAYS` (30 by default).
-
-Built against **qfarm 0.1.23** (pinned in `.teamcity/engine.properties`).
-
----
+MCP runs over **Streamable HTTP** at `/mcp` (protocol `2025-11-25`, Tasks extension), with a REST API
+at `/v1/*` for files. One container, one volume: artifacts and an embedded SQLite metadata file live
+under `/data`, and everything is deleted after `RETENTION_DAYS` (30). Built against **qfarm 0.1.23**,
+pinned in `engine.properties`. There is no authentication: run it on a trusted network only.
 
 ## Quick start
 
 ```bash
 scripts/fetch-engine.sh       # once: installs the pinned engine at engine/qfarm.jar
-cp .env.example .env          # set DB_PASSWORD; sizing is optional
+./gradlew shadowJar           # after every change: the image packages this jar, it does not compile
+cp .env.example .env          # optional: sizing and limits; CONTAINER_CPUS must not exceed the host's
 docker compose up -d --build
 curl localhost:8080/v1/healthz
 ```
 
-`healthz` reports whether the engine itself is usable, and which version is baked in:
-
 ```json
-{"status":"ok","service":"qfarm-mcp","version":"0.1.0",
- "engine":{"ok":true,"error":null,"jar":"/opt/qfarm/qfarm.jar","version":"0.1.23"}}
+{"status":"ok","service":"qfarm-mcp","version":"0.1.0-0.1.23",
+ "engine":{"ok":true,"error":null,"jar":"/opt/qfarm/qfarm.jar","version":"0.1.23","matches_pin":true}}
 ```
 
-To deploy on a server (e.g. AWS), use the bundle TeamCity builds instead. See "Build and deploy"
-below.
+- `version` is `<server>-<engine>`, named the same way as the dist package. The server half is
+  `build.gradle.kts`'s `version`, and the engine half comes from `engine.properties`; the build writes
+  both into the server jar.
+- `engine.ok` is a start-up check that runs a three-row dataset through `qfarm.jar check`. It is
+  `null` until the check finishes.
+- `matches_pin` says whether the running engine jar has the pinned SHA-256. `false`, with a log
+  warning, usually means the pin was bumped without re-running `scripts/fetch-engine.sh`.
 
-Point an MCP client at `http://<host>:8080/mcp`.
-
----
+Then point an MCP client at `http://<host>:8080/mcp`.
 
 ## Connecting to Claude
 
-### Claude Code (recommended)
-
-Claude Code speaks Streamable HTTP natively and — importantly — has a shell, so it can perform the
-upload step itself.
+**Claude Code** is the best fit: it has a shell, so it can do the upload itself.
 
 ```bash
-# just you, in this project (default scope)
-claude mcp add --transport http qfarm http://localhost:8080/mcp
-
-# everyone on the project, written to .mcp.json and committed
-claude mcp add --transport http qfarm --scope project http://localhost:8080/mcp
-
-# you, across all projects
-claude mcp add --transport http qfarm --scope user http://localhost:8080/mcp
+claude mcp add --transport http qfarm http://localhost:8080/mcp  # --scope project | user to share it
+claude mcp list                                                  # expect: qfarm ✔ Connected
 ```
 
-Check it, then use it:
-
-```bash
-claude mcp list          # expect: qfarm  ✔ Connected
-claude mcp get qfarm
-claude mcp remove qfarm
-```
-
-Inside a session, `/mcp` shows the server, its tools and its connection status.
-
-The project-scoped form writes `.mcp.json` at the repository root:
+`--scope project` writes `.mcp.json`, and Claude Code asks for approval before using it. The entry
+needs `"type": "http"`; without it the entry is read as a stdio server and skipped:
 
 ```json
-{
-  "mcpServers": {
-    "qfarm": {
-      "type": "http",
-      "url": "http://localhost:8080/mcp"
-    }
-  }
-}
+{ "mcpServers": { "qfarm": { "type": "http", "url": "http://localhost:8080/mcp" } } }
 ```
 
-An entry with a `url` but no `"type"` is read as a stdio server and skipped — `"type": "http"` is
-required. Claude Code asks for approval before using project-scoped servers.
+**Claude Desktop / claude.ai**: Settings → Connectors → *Add custom connector* with the `/mcp` URL.
+Neither has a shell, so upload the file yourself and paste the `upload_uuid` into the chat. claude.ai
+connects from Anthropic's servers, so it cannot reach `localhost` or a LAN address. It needs a public
+HTTPS URL and, realistically, authentication.
 
-### Claude Desktop / claude.ai
-
-Both connect to remote MCP servers as **custom connectors**: Settings → Connectors → Add → *Add custom
-connector*, then paste `http://localhost:8080/mcp` (Desktop, same machine) or your LAN/public URL.
-
-Two caveats for this server:
-
-- claude.ai in the browser cannot reach `localhost` or a private LAN address — the connector has to be
-  reachable from Anthropic's servers, which means a public HTTPS URL and, realistically, the
-  authentication this phase deliberately skips. Keep the browser client for a properly exposed
-  deployment.
-- **Neither has a shell**, so Claude cannot run the upload itself. Do the upload yourself and paste the
-  `upload_uuid` into the conversation (see below).
-
-### A first session
-
-```
-Profile the dataset I just uploaded, upload_uuid 2908454d-bac8-4564-861e-d77bbab7b749,
-then mine rules for the top decile of y.
-```
-
-In Claude Code you can skip the manual step entirely:
+A first prompt in Claude Code:
 
 ```
 Upload data/initial.csv to the qfarm server at http://localhost:8080, profile it,
 then search for rules explaining the top 10% of y.
 ```
 
-Claude will `curl` the upload, read the `upload_uuid` out of the response, and continue with
-`qfarm.profile_dataset` and `qfarm.search`.
+**Uploads go over REST, outside MCP**, and the server makes that hard to miss:
+- the `initialize` instructions start with a ready-to-run `curl` built from `PUBLIC_BASE_URL`;
+- every tool that takes an `upload_uuid` says where it comes from;
+- a missing or unknown `upload_uuid` returns an error whose `details` carry `how_to_obtain_upload_uuid`
+  and the `curl` command.
 
-### Does the agent know it has to upload first?
+Two Claude Code limits:
+- **Output size.** MCP output over 25,000 tokens is truncated. A very wide dataset's profile, with
+  eleven quantiles per column, can get there; raise the limit with `MAX_MCP_OUTPUT_TOKENS`.
+- **Timeouts.** Remote requests time out after 60 s. No tool here blocks that long, because searches
+  and validations return a handle at once.
 
-It knows *that* it needs an `upload_uuid` and where one comes from — it does not automatically know
-how to produce one without a shell. Three things make it explicit:
+## How it works
 
-1. The `instructions` returned on `initialize` lead with the upload step and embed this deployment's
-   own URL (from `PUBLIC_BASE_URL`), as a ready-to-run `curl`.
-2. Every tool that consumes an `upload_uuid` says in its schema where the value comes from.
-3. Calling a tool without one, or with an unknown one, returns a structured error whose `details`
-   carry `how_to_obtain_upload_uuid` and the exact `curl` command — so the agent recovers from the
-   mistake instead of guessing.
+One process (Kotlin, JVM 21, Ktor, MCP Kotlin SDK) serves `/mcp` and `/v1/*` on one port, behind an
+Origin check and optional TLS.
 
-What the server cannot do is give a shell-less client a way to move bytes. With **Claude Code** the
-loop closes on its own. With **Claude Desktop / claude.ai**, upload the file yourself and hand over
-the `upload_uuid`.
-
-### Two Claude Code settings worth knowing
-
-- **Tool output limit.** Claude Code warns above 10,000 tokens of MCP output and truncates at 25,000.
-  `qfarm.profile_dataset` returns eleven quantiles per numeric column, so a very wide dataset can
-  approach that. Raise it with `MAX_MCP_OUTPUT_TOKENS=50000` if you hit it.
-- **Per-request timeout.** Remote MCP servers have a 60-second per-request timer by default. Nothing
-  here blocks that long — `qfarm.search` and `qfarm.validate` return a handle immediately and the work
-  is polled — but if you add a slow tool, set `"timeout"` (milliseconds) on the server's `.mcp.json`
-  entry.
-
----
+- **Upload**: `POST /v1/uploads` stores the CSV, profiles it and runs `qfarm.jar check` on it. The
+  profile is the response.
+- **Search / validate**: the tool validates the arguments, records a job in SQLite and returns a
+  handle at once.
+  - A worker pool of `MAX_CONCURRENT_JOBS` runs `java -jar qfarm.jar …` as a subprocess, in a per-job
+    scratch directory. Arguments are passed as an array, never through a shell.
+  - Each run is limited by `JOB_CPUS` and `JOB_MEMORY` (passed as `-XX:ActiveProcessorCount` and
+    `-Xmx`) and by `JOB_TIMEOUT_SEC`.
+  - Progress is read from the engine's console. When it exits, the outputs are parsed into
+    statistics, zipped and stored.
+- **Retention**: the server sweeps expired artifacts every `REAPER_INTERVAL_SEC` (see "Storage and
+  retention" below).
 
 ## MCP tools
 
-| Tool | Sync? | Purpose |
+| Tool | | Purpose |
 |---|---|---|
-| `qfarm.profile_dataset` | sync | Profile of an upload: numeric columns + quantiles, non-numeric columns, `complete_numeric_rows`, `loadable`, `check_status`, `warnings`, `jar_error`. |
-| `qfarm.search` | **async** | Rule mining. Task-augmented, or returns `{job_uuid, status}` for polling. |
-| `qfarm.validate` | **async** | Validate a search's rules on a second dataset. |
-| `get_result` | sync | Re-fetch a completed `search_uuid` / `validation_uuid`. |
-| `list_parameters` | sync | Full parameter catalogue: name, CLI flag, type, default, allowed values, description. |
-| `get_job_status` | sync | `{status, progress, result_uuid}` — the polling fallback for clients without Tasks. |
-| `cancel_job` | sync | Cooperative cancel; equivalent to `tasks/cancel`. |
+| `qfarm.profile_dataset` | sync | The profile of an upload. |
+| `qfarm.search` | async | Mine rules on an upload. |
+| `qfarm.validate` | async | Re-evaluate a search's rules on another upload. |
+| `get_result` | sync | Re-fetch a finished search or validation. |
+| `list_parameters` | sync | Parameter catalogue: name, CLI flag, type, default, allowed values, bounds. |
+| `get_job_status` | sync | Status and progress of a job, for clients without Tasks. |
+| `cancel_job` | sync | Cooperative cancel, like `tasks/cancel`. |
 
-### Async: two ways to wait
+**Waiting for the async tools.** `qfarm.search` and `qfarm.validate` declare `taskSupport: "optional"`.
+- **With the Tasks extension:** call them with a `task` field, poll `tasks/get` for progress, then
+  fetch `tasks/result`. `tasks/list` and `tasks/cancel` work too. With a `progressToken`, the server
+  also pushes `notifications/progress` and `notifications/tasks/status`.
+- **Without it:** a plain call returns `{job_uuid, status, search_uuid, …}` at once; poll
+  `get_job_status`. The `job_uuid` is the same as the task id.
+- **After a restart:** jobs are stored in SQLite, and any still running when the server stopped are
+  marked failed when it starts again, so a poll always ends.
 
-`qfarm.search` and `qfarm.validate` declare `execution.taskSupport = "optional"`.
+**Results** (`structuredContent`):
 
-- **With the Tasks extension** — send the call with a `task` field. You get a `CreateTaskResult`; poll
-  `tasks/get` for a progress snapshot and `tasks/result` for the payload. `tasks/list` and
-  `tasks/cancel` work too. If you pass a `progressToken`, `notifications/progress` and
-  `notifications/tasks/status` are pushed as the run advances.
-- **Without it** — call the tool plainly. You immediately get `{job_uuid, status, search_uuid, …}`;
-  poll `get_job_status` with the `job_uuid` (which is the same identifier as the task id).
+- **Profile**:
+  - identity: `upload_uuid`, `rows_total`, `columns_total`, `delimiter`, `created_at`, `expires_at`;
+  - `numeric_columns`, each with `non_na`, `na`, `min`, `max`, `mean`, `std` and eleven `quantiles`
+    (p0…p100), which convert between absolute and percentile target ranges;
+  - `non_numeric_columns`, each with the reason it was excluded;
+  - the engine's verdict: `complete_numeric_rows`, `loadable`, `check_status`
+    (`READY`/`WARNING`/`ERROR`), `warnings`, `jar_error`.
+- **Search**:
+  - `search_uuid`, `upload_uuid`, `summary_text` (`final_rules_summary.txt` verbatim) and `archive`;
+  - `target`: the column, its resolved range and the label counts;
+  - `tree_stats`: node counts, depth, nodes per depth, branching factor, Pareto front sizes, AUCs,
+    DeLong tests and rule counts;
+  - `runtime_stats`: wall and phase times, generations, evaluations, peak memory, exit code;
+  - `params_used`, `engine_version`, `created_at`, `expires_at`.
+- **Validate**:
+  - `validation_uuid`, `search_uuid`, `upload_uuid`, `summary_text` (`validation_summary.txt`) and
+    `archive`;
+  - the column split: `common_columns`, `initial_only_columns`, `validation_only_columns`;
+  - `rules_validated`, `rules_skipped`, `skipped_rules`;
+  - `validation_stats`: `failure_reasons` counts, `roc_pvalue` and `dist_distance` min/median,
+    `pass_rate`;
+  - `params_used`, `engine_version`, `created_at`, `expires_at`.
+- **`archive`** is a link, never inlined: `resource_uri`, `download_url`, `size_bytes`, `sha256`,
+  `contents`.
+
+Search archives hold the engine's output under its own names:
+- `final_rules_summary.txt`, `final_rules_table.csv` and `representative_rules_table.tsv`;
+- `log.jsonl` and `tree.jsonl`;
+- `full_tree.dot`, `full_tree.svg` and `front_plots/`;
+- plus `run_meta.json` and the engine's console log, added by the server.
+
+**Engine version.** Every MCP surface reports it:
+- `initialize` puts it in `serverInfo.title` (`QFARM (engine 0.1.23)`) and in the instructions.
+  `serverInfo.version` is the combined `<server>-<engine>` version (`0.1.0-0.1.23`), the same as
+  `/v1/healthz` and the dist package.
+- Search and validation results, and `list_parameters`, carry it as `engine_version`.
+
+### Parameters
+
+`qfarm.search` takes `upload_uuid`, the target column `rhs`, and exactly one of:
+- `rhs_range`: absolute, `lo,hi` or `lo..hi`, where `MIN`/`MAX` stand for the column's extremes;
+- `rhs_range_percentile`: whole numbers, e.g. `90,100`.
+
+The other parameters are optional and map one-to-one to engine flags (`max_depth` → `--max-depth`). An
+omitted parameter gets the server default below, or the engine's own default where none is listed:
+
+| Group | Parameters (server default) |
+|---|---|
+| run | `name` (`test_run`), `excl_cols` |
+| rule tree | `max_depth` (2), `max_first_children` (3), `max_children` (3), `min_support` (1), `max_support` (1000000), `max_width` (1.0) |
+| evolution | `evo_cheap_pop` (200, at least 150), `evo_cheap_gen` (100), `evo_full_pop` (500), `evo_full_gen` (500), `prob_mutation` (0.75), `std_mutation` (0.02) |
+| early stop | `stop_window` (40), `stop_std_limit`, `stop_std_per_pop`, `stop_std_fixed` |
+| significance | `alpha_threshold` (0.05), `roc_comp` (`m`), `rand_auc_cols` (1000) |
+
+`roc_comp` takes `c` (child front only), `cp` (child and parent fronts, the engine's default) or `m`
+(Pareto front of the merged child and parent solutions).
+
+`qfarm.validate` takes `search_uuid` and `upload_uuid`, and optionally `min_support`, `max_support`
+and `spearman_threshold`.
+
+**Which rules are validated.** The server narrows a search's rules before the engine sees them:
+- A rule is kept only if all its attributes are numeric columns of both datasets. That also keeps every
+  ancestor of a kept rule, so the engine can still evaluate `PARENT_FAIL`.
+- The other rules are listed in `skipped_rules` and counted as `SKIPPED_MISSING_COLUMN`.
+- The validation is refused with `NO_COMMON_COLUMNS` if the validation dataset lacks the target column,
+  shares no numeric column, or leaves no rule.
 
 ### Resources
 
-`qfarm://uploads/{uuid}/profile.json`, `qfarm://results/{uuid}/summary.txt`,
-`qfarm://results/{uuid}/representative_rules.tsv`, `qfarm://results/{uuid}/archive.zip`, and the
-`qfarm://validations/{uuid}/…` equivalents. Archives are returned as **links**, never inlined — read
-the pointer resource for the download URL and checksum.
-
-`representative_rules.tsv` is served on its own because it is what a caller usually wants from a
-finished search, and pulling the whole archive to reach one small table is expensive: on a real run
-that is ~40 KB against ~8 MB, almost all of which is interactive front plots. Every completed search
-links it next to `summary.txt`.
-
----
+| Resource | Notes |
+|---|---|
+| `qfarm://uploads/{uuid}/profile.json` | |
+| `qfarm://results/{uuid}/summary.txt` | |
+| `qfarm://results/{uuid}/representative_rules.tsv` | Served on its own because it is usually what a caller wants: ~40 KB, against an archive of ~8 MB that is mostly interactive plots. |
+| `qfarm://results/{uuid}/archive.zip` | A pointer: download URL and checksum. |
+| `qfarm://validations/{uuid}/summary.txt` | |
+| `qfarm://validations/{uuid}/archive.zip` | A pointer, as for searches. |
 
 ## REST API
 
 ```
-POST /v1/uploads                                  multipart/form-data, field file=<dataset.csv>
-  -> 200 { upload_uuid, ... full profile ... }
-
-GET  /v1/uploads/{upload_uuid}/profile.json       -> 200 application/json
-GET  /v1/results/{search_uuid}/archive.zip        -> 200 application/zip
-GET  /v1/validations/{validation_uuid}/archive.zip-> 200 application/zip
-GET  /v1/healthz                                  -> 200 application/json
-
-Unknown id -> 404    Expired (older than RETENTION_DAYS) -> 410 Gone
+POST /v1/uploads                                   multipart/form-data, field file=<dataset.csv>
+GET  /v1/uploads/{upload_uuid}/profile.json
+GET  /v1/results/{search_uuid}/archive.zip
+GET  /v1/validations/{validation_uuid}/archive.zip
+GET  /v1/healthz
 ```
 
-`.csv`, `.tsv`, `.csv.gz` and `.tsv.gz` uploads are accepted; the delimiter follows the file
-extension, exactly as the engine's own loader decides it.
-
----
+- `POST /v1/uploads` answers with the profile.
+- Unknown ids answer 404. Ids past their retention window answer 410 until the sweep removes them, and
+  404 after that.
+- Uploads may be `.csv`, `.tsv`, `.csv.gz` or `.tsv.gz`. As in the engine's own loader, the delimiter
+  follows the file extension.
 
 ## Configuration
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `QFARM_JAR_PATH` | `/opt/qfarm/qfarm.jar` | Path to the QFARM engine jar. |
-| `JAVA_BIN` | `java` | Java executable used to launch the engine. |
-| `JAVA_OPTS` | `-XX:MaxRAMPercentage=75 -XX:ActiveProcessorCount=2` | Per-job JVM options. |
-| `STORAGE_DIR` | `/data` | Object-store root. |
-| `METADATA_DB_URL` | `postgresql://qfarm:***@postgres:5432/qfarm` | PostgreSQL DSN (a `jdbc:` URL also works). |
-| `RETENTION_DAYS` | `30` | Artifact time-to-live. |
-| `REAPER_INTERVAL_SEC` | `86400` | Retention sweep interval. |
-| `MAX_UPLOAD_MB` | `256` | Maximum CSV upload size. |
-| `MAX_CONCURRENT_JOBS` | `2` | Worker pool size. |
-| `JOB_TIMEOUT_SEC` | `3600` | Per-job wall-clock limit. |
-| `JOB_CPUS` / `JOB_MEMORY` | — | Per-job ceilings; become `-XX:ActiveProcessorCount` / `-Xmx` on the engine JVM, overriding `JAVA_OPTS`. |
-| `BIND_HOST` / `PORT` | `0.0.0.0` / `8080` | Listen interface and port. |
-| `MCP_PATH` | `/mcp` | MCP Streamable HTTP endpoint path. |
-| `ALLOWED_ORIGINS` | `*` | Accepted `Origin` values. `*` also disables DNS-rebinding protection. |
-| `PUBLIC_BASE_URL` | `http://localhost:$PORT` | Address used in `download_url`. Async jobs have no request to infer it from, so set this whenever clients are not on the same host. |
-| `TLS_CERT` / `TLS_KEY` | — | PEM certificate and PKCS#8 key; TLS is enabled when both are set. |
+| `QFARM_JAR_PATH` | `/opt/qfarm/qfarm.jar` | The engine jar. |
+| `JAVA_BIN` / `JAVA_OPTS` | `java` / `-XX:MaxRAMPercentage=75 -XX:ActiveProcessorCount=2` | How the engine JVM is launched. |
+| `JOB_CPUS` / `JOB_MEMORY` | — | Per-job ceilings, passed as `-XX:ActiveProcessorCount` / `-Xmx`; override `JAVA_OPTS`. |
+| `MAX_CONCURRENT_JOBS` / `JOB_TIMEOUT_SEC` | `2` / `3600` | Worker pool size; per-job wall-clock limit. |
+| `STORAGE_DIR` | `/data` | Artifact root. |
+| `METADATA_DB_PATH` | `$STORAGE_DIR/metadata.db` | SQLite file. Must be on local disk, not NFS/EFS. |
+| `RETENTION_DAYS` / `REAPER_INTERVAL_SEC` | `30` / `86400` | Artifact lifetime; sweep interval. |
+| `MAX_UPLOAD_MB` | `256` | Upload size limit. |
+| `BIND_HOST` / `PORT` / `MCP_PATH` | `0.0.0.0` / `8080` / `/mcp` | Listener and MCP path. |
+| `PUBLIC_BASE_URL` | `http://localhost:$PORT` | Base of `download_url`s. Set it whenever clients are on another host: async jobs have no request to infer it from. |
+| `ALLOWED_ORIGINS` | `*` | Accepted `Origin`s. `*` also turns off DNS-rebinding protection. |
+| `TLS_CERT` / `TLS_KEY` | — | PEM certificate and PKCS#8 key; TLS is on when both are set. |
 
-**Authentication is deliberately absent in this phase** (unauthenticated on a trusted LAN). Origin
-validation is the only access control; restrict `ALLOWED_ORIGINS` and enable TLS before exposing the
-server beyond a trusted network.
+`docker-compose.yml` also reads `HOST_PORT`, `CONTAINER_CPUS` and `CONTAINER_MEMORY`; see
+`.env.example`.
 
----
+**Access control.** Authentication is deliberately absent, and Origin checking is the only control.
+Restrict `ALLOWED_ORIGINS` and enable TLS before exposing the server beyond a trusted network.
 
-## Notes on the engine
+## Errors
 
-The server is built against the real behaviour of the engine, verified on `qfarm-0.1.17.jar` and
-re-verified on `resources/qfarm-0.1.23.jar`, which differs from the build specification in a few places. Each
-difference is handled, not worked around silently. `EngineContractTest` checks the parts the server
-depends on (CLI flags, the `check` verdict, report formats) against whatever jar is installed.
-
-**No `--out` flag.** The engine always writes to `<cwd>/results/<run-name>_<timestamp>/`. Every job
-therefore runs in its own scratch directory and the runner discovers the directory the engine
-actually created.
-
-**The `check` sub-command is the source of truth for loadability.** `qfarm.jar check --data <csv>`
-parses and inspects the dataset and stops — no evolution, no random-AUC baseline, no output
-directory — then prints its own verdict: `READY`, `WARNING` or `ERROR`. That verdict becomes
-`check_status`; its `ERROR:` lines become `jar_error`, its `WARNING:` lines become `warnings`
-(constant columns, columns with missing values, and so on), and its column classification wins over
-the server's own profiler if the two ever disagree. A `WARNING` dataset is still searchable.
-
-Passing `--rhs` and a range checks the target too, which is what `qfarm.search` does before it queues
-a job: an `ERROR` verdict is refused with the engine's own wording, and the one warning promoted to
-an error is an empty target range (see below). It costs one short JVM run per submission.
-
-**No `run_meta.json`.** The server writes one into each results directory and archive, carrying the
-resolved parameters, tree/runtime statistics, the engine command line, and the initial dataset's
-numeric columns — which is what a later `validate` needs after the upload itself has expired.
-
-**`--seed` is not exposed.** 0.1.17 added the flag to `search` and `validate`, defaulting to 42. The
-server never passes it, so every run uses the engine's default and `runtime_stats.seed` stays `null`.
-A fixed seed does not make runs bit-identical, though: the evolutions run on several threads, and
-0.1.23 documents that two runs with the same seed and configuration can give slightly different
-trees.
-
-**Evolutions stop early (0.1.23).** Each NSGA-II evolution, cheap and full, now ends once the largest
-crowding distance on its first front has been stable for `stop_window` generations, within
-`max(stop_std_limit, stop_std_per_pop / population)`, or within `stop_std_fixed` if that is given.
-`evo_cheap_gen` / `evo_full_gen` are now caps, not fixed counts, so `runtime_stats.evaluations` (population x generations x invocations) is a
-looser upper bound than before. The engine warns that the rule is unsafe below a population of 150,
-so `evo_cheap_pop` defaults to the engine's 200 and the server refuses values under 150.
-`stop_std_fixed` cannot be combined with the other two limits, and that combination is refused
-before a job is queued. The std limits have no server default, so the engine's own apply.
-
-**The rule summary is a tree, not a table.** Since 0.1.17 `final_rules_summary.txt` — returned
-verbatim as `summary_text` — draws the rule tree with box characters under the headings
-`Tree | DeLong p-val | AUC | plots`, one row per node with indentation showing parentage. The
-`ID | Pn | p-value | AUC | area` columns it used to print are gone from that file; node ids, parent
-ids and per-node area live in `final_rules_table.csv` in the archive, whose schema is unchanged and
-which is still what `tree_stats` is computed from.
-
-**The validation summary is a tree too (0.1.23).** `validation_summary.txt` switched from its
-`ID | Pn | ROC p | AUC | area | dist | status` table to the same box-drawn tree, with columns
-`Tree | ROC p | AUC | dist | status | plots`. The `area` column is gone. The parser reads both
-layouts. In the tree layout it rebuilds node and parent ids from the drawing, which matches
-`final_rules_table.csv`. It skips the `PREVIOUS RUN FRONT` decoration rows printed under failing
-nodes. `validation_stats` is computed from it.
-
-**`log.jsonl` is not written incrementally.** `RuleTreeJsonWriter.append` does flush on every call,
-but the engine only calls it once the run is over: a 12-second search leaves the file holding nothing
-but its metadata record until the final second, then writes every rule record back-dated to when the
-node was created. Live progress therefore comes from the console transcript, which *is* written
-continuously and names every unit of work. See "Progress" below.
-
-The same holds for `tree.jsonl`, new in 0.1.23: a much richer per-node record with the test used,
-both p-values, and each evolution's actual generation count and stop point. It is also written only at
-the end. It is in every search archive. `validate` still takes `log.jsonl` (handing it `tree.jsonl`
-crashes the engine), and 0.1.23 validates a `log.jsonl` written by 0.1.17, so searches stored before
-an engine upgrade stay valid.
-
-**Percentile bounds must be whole numbers.** The engine truncates a fractional
-`--rhs-range-percentile` bound to the integer below it without saying so — 0.1.17 resolves
-`50.9,100` to exactly the cut-off `50,100` gives. The server rejects fractional percentiles with
-`RANGE_SPEC_INVALID` rather than quietly answering a different question; use `rhs_range` with an
-absolute value from the profile's quantiles when you need a finer cut-off.
-
-**A degenerate target range hangs the engine.** Bounds that match *no* row — and, just as badly,
-bounds that match *every* row — leave the random-AUC baseline with only one class and send `search`
-into a loop that only `JOB_TIMEOUT_SEC` stops. `check` reports both as *warnings* (`The selected RHS
-range contains no positive rows.` / `… contains every row.`), so the server promotes those two to
-`RANGE_SPEC_INVALID` and refuses the search immediately. This covers percentile ranges as well as
-absolute ones.
-
-**`--excl-cols` exists** in the engine CLI though the build spec's table omits it; it is exposed as
-the `excl_cols` parameter.
-
-**Output file naming.** The engine writes `representative_rules_table.tsv`, not the
-`representative_rules.txt` named in the spec, and also emits `range_timings.csv` in some
-configurations. The archive carries whatever the run produced, under the engine's own names.
-
-**The runtime needs the `jdk.random` module.** The engine's GA library (Jenetics) asks for the
-`L64X256MixRandom` generator, which the Temurin `-jre` images are jlink'd without — every search dies
-in a static initialiser. The image therefore uses `eclipse-temurin:21-jdk`. A start-up preflight puts
-a three-row dataset through `qfarm.jar check` and reports the result in `/v1/healthz`, so an
-environment problem like this surfaces at boot rather than on a user's first upload.
-
-**`graphviz` is required for `full_tree.svg`.** The engine shells out to `dot`; the image installs it.
-Without it the search still succeeds and the archive is simply missing that one file.
-
-### Progress
-
-`progress` is monotonic in both directions of use, as the spec requires, but counts observable work
-rather than nodes, because node records do not exist until the run ends:
-
-- **search** — `progress` counts completed NSGA-II range searches. `total` is the engine's own
-  estimate of how many the run needs, which it revises as the tree grows, clamped so it never reads
-  below the work already done. The snapshot also carries `nodes_accepted`, `nodes_pruned`,
-  `max_depth`, `phase` and a human-readable message such as `full-evo · 551 range searches · 15 nodes
-  kept, 11 pruned · exploring depth 3 · elapsed 1m22s · 100% done · ~0s left`.
-- **validate** — `progress` counts rules re-evaluated against a `total` known up front.
-
-#### How fast to poll
-
-`percent`, `eta_sec` and `poll_interval_sec` come from the `QFARM PROGRESS` block 0.1.17 prints on
-stdout. **`poll_interval_sec` is a quarter of the estimated time remaining, clamped to 2..30 s**, and
-the Tasks extension quotes the same number as `pollInterval` on `tasks/get`, so both halves of the
-protocol pace a client identically. Before the engine publishes an estimate the run's own age stands
-in, so a job that has been going a while is polled less often.
-
-This matters more than it looks. A client that honours the interval needs **12 polls for an 83 s
-search** — starting at 19 s apart and narrowing to 2 s as the run closes — where a fixed 1 s cadence
-needs 74, and an LLM agent looping as fast as it can round-trip spends a whole turn on each one. The
-submit handle carries the first interval so there is no reason to guess even once.
-
-### Tuning a run that is too slow
-
-Runtime is dominated by the number of tree nodes, which grows with `max_children`,
-`max_first_children` and `max_depth`. If a search hits `JOB_TIMEOUT_SEC`, lower those three before
-touching the evolution parameters — the server's defaults (`3`, `3`, `2`) are already modest, and
-`evo_full_pop` / `evo_full_gen` only scale the cost of each individual node. Since 0.1.23 a looser
-stop criterion (a larger `stop_std_limit`, or a smaller `stop_window`) also shortens each evolution.
-
-Note also that `rand_auc_cols` bounds the smallest attainable raw p-value at `1/(rand_auc_cols+1)`
-before Bonferroni correction. Setting it low makes runs faster but can make *every* candidate rule
-fail the significance test, yielding an empty tree.
-
----
-
-## Error model
-
-REST returns the HTTP status plus `{"error": {"code", "message", "details"}}`. MCP tools return
-`isError: true` with the same object in `structuredContent`. Engine failures pass `stderr` through in
-`details.jar_stderr`.
+REST answers with the HTTP status and `{"error": {"code", "message", "details"}}`. Tools return
+`isError: true` with the same object. Engine failures include `details.jar_stderr`.
 
 | Code | HTTP | When |
 |---|---|---|
-| `INVALID_CSV` | 400 | File not parseable as a delimited table. |
-| `PAYLOAD_TOO_LARGE` | 413 | Upload exceeds `MAX_UPLOAD_MB`. |
-| `NO_NUMERIC_COLUMNS` | 422 | Dataset has no usable numeric columns, so it is not loadable. |
+| `INVALID_CSV` | 400 | Not a parseable delimited table. |
+| `PAYLOAD_TOO_LARGE` | 413 | Upload over `MAX_UPLOAD_MB`. |
+| `NO_NUMERIC_COLUMNS` | 422 | Searching or validating with a dataset the engine cannot load. |
 | `RHS_NOT_FOUND` / `RHS_NOT_NUMERIC` | 422 | Target column absent / not numeric. |
-| `RANGE_SPEC_INVALID` | 422 | Bad range, not exactly one of the two spellings, or a range matching no row. |
-| `UPLOAD_NOT_FOUND` / `UPLOAD_EXPIRED` | 404 / 410 | Unknown, or past its retention window. |
-| `SEARCH_NOT_FOUND` / `SEARCH_EXPIRED` | 404 / 410 | Unknown, or past its retention window. |
-| `VALIDATION_NOT_FOUND` / `VALIDATION_EXPIRED` | 404 / 410 | Unknown, or past its retention window. |
-| `NO_COMMON_COLUMNS` | 422 | validate: intersection empty, missing the target, or no rule survives it. |
-| `JAR_EXECUTION_ERROR` | 500 | Engine exited non-zero; `jar_stderr` included. |
-| `JOB_TIMEOUT` | 504 | Exceeded `JOB_TIMEOUT_SEC`. |
+| `RANGE_SPEC_INVALID` | 422 | Bad range, not exactly one of the two spellings, a fractional percentile, or a range matching no row or every row. |
+| `UPLOAD_` / `SEARCH_` / `VALIDATION_NOT_FOUND`, `…_EXPIRED` | 404 / 410 | Unknown id, or past its retention window. |
+| `NO_COMMON_COLUMNS` | 422 | Validation impossible (see "Which rules are validated"). |
+| `JAR_EXECUTION_ERROR` | 500 | Engine exited non-zero. |
+| `JOB_TIMEOUT` | 504 | Over `JOB_TIMEOUT_SEC`. |
 | `JOB_FAILED` / `JOB_CANCELLED` / `JOB_NOT_FOUND` | 500 / 499 / 404 | Worker failure, cancellation, unknown job. |
 | `FORBIDDEN` | 403 | Origin rejected. |
 
-An upload that the engine cannot load is **not** an error: it returns 200 with `loadable: false`,
-`check_status: "ERROR"` and `jar_error` set, so a client can see exactly why. `NO_NUMERIC_COLUMNS` is
-raised later, when a search is attempted against it. A dataset with `check_status: "WARNING"` is
-loadable and searchable; its `warnings` are advice, not a refusal.
+An upload the engine cannot load is not an error. It is stored with `loadable: false`,
+`check_status: "ERROR"` and `jar_error` explaining why. A `WARNING` dataset is searchable.
 
----
+## Notes on the engine
 
-## Layout
+Verified on qfarm 0.1.17 and 0.1.23. `EngineContractTest` runs whatever engine jar is installed, and
+fails if a flag the server forwards, or a report it parses, has changed.
+
+**Datasets and targets**
+- **`check` decides loadability.** `qfarm.jar check` inspects a dataset without running a search, and
+  prints `READY`, `WARNING` or `ERROR`:
+  - the verdict becomes `check_status`, its `ERROR:` lines become `jar_error`, and its `WARNING:` lines
+    become `warnings`;
+  - its column classification overrides the server's own profiler.
+
+  `qfarm.search` re-runs `check` with the target before queuing (one short JVM run), and refuses an
+  `ERROR` in the engine's own words.
+- **A degenerate target range hangs the engine.** A range that matches no row, or every row, leaves
+  the random-AUC baseline with one class, and the engine loops until `JOB_TIMEOUT_SEC`. `check` only
+  warns about it, so the server refuses both cases with `RANGE_SPEC_INVALID`.
+- **Percentile bounds must be whole numbers.** The engine silently truncates them (`50.9,100` acts as
+  `50,100`), so the server rejects fractions. For a finer cut-off, use an absolute `rhs_range` taken
+  from the profile's quantiles.
+
+**Outputs**
+- **No `--out` flag.** The engine always writes to `<cwd>/results/<name>_<timestamp>/`, so each job runs
+  in its own scratch directory and the runner finds the directory it created.
+- **No `run_meta.json`.** The server writes one per run, recording:
+  - the engine version, the resolved parameters and the engine command line;
+  - the tree and runtime statistics;
+  - the initial dataset's numeric columns, which `validate` needs after the upload has expired.
+- **`log.jsonl` is written only at the end**, with its rule records back-dated. So is the richer
+  `tree.jsonl` (new in 0.1.23). Live progress therefore comes from the console instead.
+- **`validate` takes `log.jsonl`**; given `tree.jsonl`, the engine crashes. 0.1.23 validates logs
+  written by 0.1.17, so stored searches survive an engine upgrade.
+- **The summaries are box-drawn trees.**
+  - `final_rules_summary.txt` uses the columns `Tree | DeLong p-val | AUC | plots` (since 0.1.17).
+    `tree_stats` is computed from `final_rules_table.csv` instead, which still has node ids, parents
+    and areas.
+  - `validation_summary.txt` uses `Tree | ROC p | AUC | dist | status | plots` (since 0.1.23). The
+    parser reads both the old and new layouts, rebuilds node ids from the drawing, and skips the
+    `PREVIOUS RUN FRONT` rows.
+- **File names are the engine's own**, e.g. `representative_rules_table.tsv`, plus `range_timings.csv`
+  in some configurations.
+
+**Evolution**
+- **Evolutions stop early (0.1.23).** Each one ends once the largest crowding distance on the first
+  front has been stable for `stop_window` generations. "Stable" means within
+  `max(stop_std_limit, stop_std_per_pop / population)`, or within `stop_std_fixed` if set.
+  - The `*_gen` parameters are therefore caps, and `runtime_stats.evaluations` is an upper bound.
+  - The rule is unsafe below a population of 150, hence the minimum for `evo_cheap_pop`.
+  - `stop_std_fixed` cannot be combined with the other two limits.
+- **`--seed` is not passed.** Runs use the engine's default (42), so `runtime_stats.seed` is `null`.
+  Runs are multi-threaded and not bit-identical in any case.
+
+**Runtime environment**
+- **The image must be a JDK.** The engine's GA library needs the `jdk.random` module, which the Temurin
+  `-jre` images lack; without it every search fails. The start-up check catches this.
+- **`graphviz` is needed for `full_tree.svg`**, which the engine draws with `dot`. Without it, that
+  file is simply missing from the archive.
+
+### Progress and polling
+
+- **search**: `progress` counts finished NSGA-II range searches. `total` is the engine's own estimate,
+  which it revises as the tree grows, and never reads below `progress`. Snapshots also carry
+  `nodes_accepted`, `nodes_pruned`, `max_depth`, `phase` and a message such as
+  `full-evo · 551 range searches · 15 nodes kept, 11 pruned · exploring depth 3 · elapsed 1m22s ·
+  100% done · ~0s left`.
+- **validate**: `progress` counts re-evaluated rules, against a `total` known up front.
+
+`percent`, `eta_sec` and `poll_interval_sec` come from the engine's `QFARM PROGRESS` output.
+- `poll_interval_sec` is a quarter of the estimated remaining time, clamped to 2–30 s. Before the engine
+  gives an estimate, the run's age stands in.
+- The same value is sent as `pollInterval` on `tasks/get`, and in the handle returned on submit.
+- It matters: honouring it, an 83 s search takes 12 polls instead of 74 at a fixed 1 s, and each poll
+  costs an agent a turn.
+
+### Tuning a slow search
+
+- Cost grows with the number of tree nodes. Lower `max_children`, `max_first_children` and `max_depth`
+  first.
+- `evo_full_pop` and `evo_full_gen` only scale the cost of each node. A looser stop (larger
+  `stop_std_limit`, smaller `stop_window`) shortens each evolution.
+- `rand_auc_cols` sets the smallest possible raw p-value, `1/(rand_auc_cols+1)`, before Bonferroni
+  correction. Set it too low and every rule fails, leaving an empty tree.
+
+## Storage and retention
 
 ```
-qfarm-mcp/
-├── build.gradle.kts  settings.gradle.kts  Dockerfile  docker-compose.yml  .env.example
-├── .teamcity/settings.kts              TeamCity build (Kotlin DSL); engine.properties = the engine pin
-├── db/migrations/V1__init.sql          PostgreSQL schema, applied at start-up
-├── deploy/                             compose file, env template, install.sh, DEPLOY.md for bundles
-├── engine/qfarm.jar                    the QFARM engine; not in git, see "Engine jar" below
-├── scripts/                            fetch-engine, build-bundle, acceptance test, MCP client, probes
-└── src/main/kotlin/org/jetbrains/bio/qfarm/mcp/
-    ├── Main.kt                         entrypoint; --reaper / --reap-once select reaper mode
-    ├── HealthCheck.kt                  container HEALTHCHECK entrypoint
-    ├── server/McpServer.kt             tool + resource registration, capabilities
-    ├── server/TaskProtocol.kt          the Tasks extension: task-augmented tools/call, tasks/*
-    ├── server/RestRoutes.kt            /v1/uploads, archive + profile downloads
-    ├── tools/                          ProfileTool, SearchTool, ValidateTool, SupportTools
-    ├── profile/CsvProfiler.kt          numeric columns, quantiles, NA counts
-    ├── jobs/                           durable job queue, worker pool, progress monitor
-    ├── runner/                         ProcessBuilder invocation, `check` report, stdout markers,
-    │                                   output parsing
-    ├── store/                          files volume + PostgreSQL metadata
-    ├── retention/Reaper.kt             the retention sweep
-    └── model/                          DTOs, config, error catalogue, parameter catalogue
-```
-
-Storage layout on the files volume:
-
-```
-/data/uploads/<upload_uuid>/          data.csv   profile.json
-/data/results/<search_uuid>/          run/ (engine output + run_meta.json)  archive.zip  run_meta.json
-/data/validations/<validation_uuid>/  run/ (engine output + run_meta.json)  archive.zip  run_meta.json
+/data/metadata.db (+ -wal, -shm)      SQLite: uploads, search_runs, validation_runs, jobs
+/data/uploads/<upload_uuid>/          data.csv  profile.json
+/data/results/<search_uuid>/          run/ (engine output)  archive.zip  run_meta.json
+/data/validations/<validation_uuid>/  run/ (engine output)  archive.zip  run_meta.json
 /data/jobs/<job_uuid>/                per-job scratch, deleted when the job ends
 ```
 
-There are no foreign keys between artifact tables: a search keeps its own copy of `log.jsonl` and its
-own record of the initial dataset's columns, so any artifact can be reaped independently.
-
----
+- Each artifact expires `RETENTION_DAYS` after it was created.
+- Every `REAPER_INTERVAL_SEC` the server deletes expired artifacts (files first, then rows, so a crash
+  in between never strands unreachable files) and job records older than the window.
+- There are no foreign keys between artifacts. A search keeps its own copy of `log.jsonl` and of the
+  initial dataset's columns, so each artifact is swept on its own.
+- `java -jar qfarm-mcp.jar --reap-once` runs a single sweep and exits. It is safe alongside a running
+  server.
 
 ## Development
 
-```bash
-./gradlew test          # unit tests, plus EngineContractTest when engine/qfarm.jar is installed
-./gradlew shadowJar     # -> build/libs/qfarm-mcp-all.jar
+```
+├── Dockerfile  docker-compose.yml  .env.example  .dockerignore   development and dist package alike
+├── engine.properties                    the engine pin
+├── db/migrations/V1__init.sql           SQLite schema, applied at start-up
+├── engine/qfarm.jar                     the engine; not in git, see "The engine pin"
+├── scripts/                             fetch-engine, build-bundle, run_local
+├── test/                                end-to-end checks against a running server
+└── src/main/kotlin/org/jetbrains/bio/qfarm/mcp/
+    ├── Main.kt  HealthCheck.kt          entrypoint (--reap-once); container HEALTHCHECK
+    ├── server/                          MCP server, Tasks extension, REST routes
+    ├── tools/                           profile, search, validate, support tools
+    ├── profile/                         CSV profiler
+    ├── jobs/                            job queue, progress monitor
+    ├── runner/                          engine invocation, output parsing, engine pin
+    ├── store/  retention/               files + SQLite; the retention sweep
+    └── model/                           DTOs, config, error and parameter catalogues
 ```
 
-Running against a local PostgreSQL instead of the full stack:
-
 ```bash
-docker run -d --name qfarm-pg -e POSTGRES_DB=qfarm -e POSTGRES_USER=qfarm \
-  -e POSTGRES_PASSWORD=qfarm -p 55432:5432 postgres:16
+./gradlew test        # unit tests; EngineContractTest too when engine/qfarm.jar is installed
+./gradlew shadowJar   # -> build/libs/qfarm-mcp-all.jar
 
-METADATA_DB_URL=postgresql://qfarm:qfarm@localhost:55432/qfarm \
+# without Docker (scripts/run_local.sh sets more); needs a local JDK 21, and graphviz for full_tree.svg
 STORAGE_DIR=/tmp/qfarm-data QFARM_JAR_PATH=$PWD/engine/qfarm.jar PORT=18080 \
   java -jar build/libs/qfarm-mcp-all.jar
+sqlite3 /tmp/qfarm-data/metadata.db "SELECT task_id, status FROM jobs"
 ```
 
-Note that a locally installed JDK is required for the engine subprocess, and `graphviz` for
-`full_tree.svg`.
+### The engine pin
 
-### Engine jar
-
-The engine is **not** vendored in the repository. It is pinned in `.teamcity/engine.properties`:
+The engine is not in git; `engine.properties` pins it:
 
 | Key | Meaning |
-| --- | --- |
-| `QFARM_VERSION` / `QFARM_ARTIFACT` | Engine version and the artifact's file name (`qfarm-<version>.jar`). |
-| `QFARM_TC_URL` | TeamCity base URL, for local downloads. |
-| `QFARM_TC_BUILD_TYPE` / `QFARM_TC_BUILD_NUMBER` | The engine's build configuration and build number. |
-| `QFARM_SHA256` | SHA-256 of the jar. This is what actually pins the bytes; TeamCity artifacts can be re-uploaded or cleaned. |
+|---|---|
+| `QFARM_VERSION` / `QFARM_ARTIFACT` | Engine version, and its artifact's file name. |
+| `QFARM_TC_URL`, `QFARM_TC_BUILD_TYPE`, `QFARM_TC_BUILD_NUMBER` | The TeamCity build that produces it. |
+| `QFARM_SHA256` | The jar's SHA-256. This is what actually pins the bytes. |
 
-The file lives under `.teamcity/` because the TeamCity DSL reads it, and that directory is all
-TeamCity is guaranteed to see when it compiles the DSL. Everything that needs the engine expects it at
-`engine/qfarm.jar` (git-ignored), and checks its SHA-256 before using it:
-
-- **TeamCity** delivers it through an artifact dependency on the engine build (see below).
-- **Locally**, `scripts/fetch-engine.sh` downloads the pinned build as TeamCity's guest user, or with
-  `TC_TOKEN` as a bearer token if guest access is off. `scripts/fetch-engine.sh --from <jar>`
-  installs a jar you already have.
-- **The Docker image** copies `engine/qfarm.jar` from the build context and records the version as
-  the `qfarm.engine.version` label, the `QFARM_ENGINE_VERSION` env var and `engine.version` in
-  `/v1/healthz`.
+- `scripts/fetch-engine.sh` installs the engine at `engine/qfarm.jar` and checks its SHA-256. It
+  downloads as TeamCity's guest user, or with `TC_TOKEN`; `--from <jar>` installs a local copy instead.
+- The Gradle build packages `engine.properties` into the server jar. The server reports that version,
+  and checks the running engine against the checksum.
 
 To move to a new engine:
-
 1. Update all of `engine.properties`.
-2. Run `scripts/fetch-engine.sh` and `./gradlew test`. `EngineContractTest` runs the new jar and fails
-   if a flag the server forwards is gone or a report it parses changed shape.
-3. Compare `java -jar engine/qfarm.jar {search,validate,check} --help` with the previous version for
-   new flags and changed defaults, and update `model/Params.kt` and "Notes on the engine".
+2. Run `scripts/fetch-engine.sh` and `./gradlew test`. `EngineContractTest` catches removed flags and
+   changed report formats.
+3. Compare `java -jar engine/qfarm.jar {search,validate,check} --help` with the old version, then
+   update `model/Params.kt` and "Notes on the engine".
 
-## Build and deploy
+## Dist package
 
-TeamCity builds a self-contained deploy bundle from `.teamcity/settings.kts` (versioned settings,
-Kotlin DSL). The build configuration has:
+```bash
+scripts/fetch-engine.sh && ./gradlew clean test && scripts/build-bundle.sh
+```
 
-- an artifact dependency on the engine build named in `engine.properties`, which records the engine
-  build in every bundle and protects it from cleanup;
-- steps: install the engine (checksum-verified), `./gradlew clean test` (including the contract
-  test), then `scripts/build-bundle.sh`;
-- artifact `dist/qfarm-mcp-<version>-<git sha>+engine-<engine>-<arch>.tar.gz`.
+That one command is the whole build, locally and in CI. A CI agent needs bash, curl and JDK 21, but no
+Docker; the artifact is `dist/*.tar.gz`.
 
-Agent requirements: Linux, Docker with buildx, and JDK 21 (parameter `jdk21.home`). `env.PLATFORM`
-selects `linux/amd64` (default) or `linux/arm64` for Graviton instances.
+It writes `dist/qfarm-mcp-<version>.tar.gz`, which unpacks to a folder of the same name. `<version>` is
+the server's version (from `build.gradle.kts`) followed by the engine's `QFARM_VERSION`: today
+`qfarm-mcp-0.1.0-0.1.23.tar.gz`. The folder holds:
+- `qfarm-mcp.jar` and `qfarm.jar`;
+- the repository's `Dockerfile`, `.dockerignore` and `.env.example`, unchanged;
+- the repository's `docker-compose.yml`, with three changes:
+  - its build points at the bundled jars;
+  - its image is tagged `qfarm-mcp:<version>-<git sha>`;
+  - its project is named `qfarm-mcp-bundle`, so the data volume is the same wherever the folder is
+    unpacked;
+- `MANIFEST`: server and engine versions, git commit, the engine's TeamCity build, and both jars'
+  SHA-256.
 
-`scripts/build-bundle.sh` runs the same way locally (needs Docker). The bundle holds `images.tar`, with
-the server image (engine baked in) and a digest-pinned `postgres:16`, plus `docker-compose.yml`,
-`.env.example`, `install.sh`, `DEPLOY.md` and a `MANIFEST` of versions and checksums. On the host,
-which needs only Docker, unpack it and run `sudo ./install.sh`. Nothing is pulled from a registry,
-re-running a newer bundle's `install.sh` upgrades in place, and the data volumes are kept. See
-[`deploy/DEPLOY.md`](deploy/DEPLOY.md).
+It contains no Docker images, and the jars run on amd64 and arm64 alike. To run it on a host with
+Docker and access to Docker Hub:
 
-### Verification scripts
+```bash
+tar xzf qfarm-mcp-<version>.tar.gz && cd qfarm-mcp-<version> && docker compose up -d --build
+```
 
-| Script | What it does |
+Deploying it is outside this repository's scope.
+
+## End-to-end tests
+
+`test/` holds checks that run against a live server over HTTP. They need only Python 3 and bash.
+
+| Script | Checks |
 |---|---|
-| `scripts/acceptance_test.py <base-url> <initial.csv> <validation.csv>` | Walks the whole acceptance checklist over real HTTP. Exits non-zero on any failure. |
-| `scripts/mcp_client.py <mcp-url>` | Minimal Streamable HTTP client; prints the initialize result and the tool list. |
-| `scripts/progress_probe.py <base-url> <upload_uuid>` | Runs one deliberately slow search and prints every progress snapshot. |
-| `scripts/retention_test.sh <base-url> <psql-cmd> <storage-dir> <reap-cmd>` | Backdates artifacts, checks 410, sweeps, checks the files and rows are gone. |
+| `acceptance_test.py <base-url> <initial.csv> <validation.csv>` | The definition of done (see below). |
+| `retention_test.sh <base-url> <sql-cmd> <storage-dir> <reap-cmd>` | Backdates artifacts, then checks: 410, sweep, files and rows gone, 404. |
+| `progress_probe.py <base-url> <upload_uuid>` | Prints every progress snapshot of a slow search. |
+| `mcp_client.py <mcp-url>` | Minimal Streamable HTTP client: prints `initialize` and the tool list. |
 
-The reaper also runs as its own compose service. `--reap-once` sweeps and exits, for an external
-scheduler.
+`acceptance_test.py` covers:
+- upload and profile;
+- MCP `initialize` and the Tasks extension;
+- search with monotonic progress and poll intervals, and the archives;
+- validate;
+- error codes and per-job limits;
+- `get_job_status`, `get_result` and `list_parameters`;
+- the engine version, and cancellation.
+
+Its CSVs need a numeric target `y` and a text column `cohort`, and the validation CSV should share some
+of the initial one's columns.
+
+## References
+
+- MCP: [transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
+  [progress](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress),
+  [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview)
+- [MCP Kotlin SDK](https://github.com/modelcontextprotocol/kotlin-sdk)

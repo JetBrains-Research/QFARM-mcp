@@ -1,16 +1,15 @@
 package org.jetbrains.bio.qfarm.mcp.store
 
-import com.zaxxer.hikari.HikariConfig
-import com.zaxxer.hikari.HikariDataSource
-import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.Connection
 import java.sql.ResultSet
-import java.sql.Timestamp
 import java.time.Instant
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.encodeToJsonElement
-import org.postgresql.util.PGobject
+import kotlinx.serialization.serializer
+import org.sqlite.SQLiteConfig
+import org.sqlite.SQLiteDataSource
+import org.jetbrains.bio.qfarm.mcp.model.ErrorCode
 import org.jetbrains.bio.qfarm.mcp.model.DatasetProfile
 import org.jetbrains.bio.qfarm.mcp.model.ErrorBody
 import org.jetbrains.bio.qfarm.mcp.model.JobProgress
@@ -62,54 +61,55 @@ data class JobRow(
 )
 
 /**
- * PostgreSQL metadata access. Thin JDBC over a Hikari pool — the query set is small and fixed, so a
- * mapping framework would add more indirection than it removes.
+ * Metadata access over an embedded SQLite file -- by default `metadata.db` on the files volume, next to
+ * the artifacts it describes. Thin JDBC: the query set is small and fixed, so a mapping framework
+ * would add more indirection than it removes.
+ *
+ * Each call opens its own connection (cheap for SQLite), so no connection is ever shared between
+ * threads. The database runs in WAL mode: readers never block, and writers queue on the busy timeout.
+ * Write transactions begin IMMEDIATE, taking the write lock up front, where waiting is possible,
+ * rather than upgrading a read lock mid-transaction, where SQLite fails at once with SQLITE_BUSY.
+ *
+ * More than one process may open the file at once (the server and `--reap-once`). SQLite supports
+ * that on a local filesystem, but not on a network one such as NFS or EFS.
  */
-class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
+class MetadataDb(val path: Path) : AutoCloseable {
 
-    private val ds: HikariDataSource = HikariDataSource(
-        HikariConfig().apply {
-            val parsed = parseDsn(dsn)
-            jdbcUrl = parsed.jdbcUrl
-            parsed.user?.let { username = it }
-            parsed.password?.let { password = it }
-            maximumPoolSize = poolSize
-            minimumIdle = 1
-            poolName = "qfarm-metadata"
-            connectionTimeout = 10_000
-            validationTimeout = 5_000
+    private val ds = SQLiteDataSource(
+        SQLiteConfig().apply {
+            setBusyTimeout(BUSY_TIMEOUT_MS)
+            setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE)
         },
-    )
+    ).apply { url = "jdbc:sqlite:$path" }
 
-    /** Applies `db/migrations/V1__init.sql`; the script is idempotent (`CREATE TABLE IF NOT EXISTS`). */
+    /**
+     * Held open for the lifetime of this object. It keeps the WAL index mapped between calls, so the
+     * last short-lived connection to close does not checkpoint and delete the WAL every time.
+     */
+    private val keeper: Connection
+
+    init {
+        path.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        keeper = ds.connection
+        keeper.createStatement().use { st ->
+            // journal_mode is stored in the file, so setting it once covers every later connection.
+            st.execute("PRAGMA journal_mode=WAL")
+            // A connection attaches to the WAL index on its first read, and holds it until closed.
+            st.executeQuery("SELECT count(*) FROM sqlite_master").close()
+        }
+    }
+
+    /** Applies `db/migrations/V1__init.sql`; the script is idempotent (`CREATE ... IF NOT EXISTS`). */
     fun migrate() {
         val sql = MetadataDb::class.java.getResourceAsStream("/db/migrations/V1__init.sql")
             ?.bufferedReader()?.readText()
             ?: error("Migration resource /db/migrations/V1__init.sql is missing from the jar")
-        ds.connection.use { conn ->
-            conn.autoCommit = false
-            conn.createStatement().use { it.execute(sql) }
-            conn.commit()
+        tx { conn ->
+            conn.createStatement().use { st -> splitStatements(sql).forEach { st.executeUpdate(it) } }
         }
     }
 
-    /** Blocks until the database answers, or throws after [timeoutSec]. */
-    fun awaitReady(timeoutSec: Long = 60) {
-        val deadline = System.nanoTime() + timeoutSec * 1_000_000_000L
-        var last: Exception? = null
-        while (System.nanoTime() < deadline) {
-            try {
-                ds.connection.use { it.createStatement().use { st -> st.execute("SELECT 1") } }
-                return
-            } catch (e: Exception) {
-                last = e
-                Thread.sleep(1_000)
-            }
-        }
-        throw IllegalStateException("PostgreSQL not reachable after ${timeoutSec}s", last)
-    }
-
-    override fun close() = ds.close()
+    override fun close() = keeper.close()
 
     fun <T> tx(block: (Connection) -> T): T = ds.connection.use { conn ->
         conn.autoCommit = false
@@ -130,7 +130,7 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
             """
             INSERT INTO uploads (upload_uuid, filename, rows_total, columns_total, complete_numeric_rows,
                                  loadable, jar_error, profile_path, data_path, created_at, expires_at)
-            VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent(),
         ).use { st ->
             st.setString(1, profile.uploadUuid)
@@ -142,14 +142,14 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
             st.setString(7, profile.jarError)
             st.setString(8, profilePath)
             st.setString(9, dataPath)
-            st.setTimestamp(10, Timestamp.from(Instant.parse(profile.createdAt)))
-            st.setTimestamp(11, Timestamp.from(Instant.parse(profile.expiresAt)))
+            st.setLong(10, Instant.parse(profile.createdAt).toEpochMilli())
+            st.setLong(11, Instant.parse(profile.expiresAt).toEpochMilli())
             st.executeUpdate()
         }
     }
 
     fun findUpload(uuid: String): UploadRow? = ds.connection.use { conn ->
-        conn.prepareStatement("SELECT * FROM uploads WHERE upload_uuid = ?::uuid").use { st ->
+        conn.prepareStatement("SELECT * FROM uploads WHERE upload_uuid = ?").use { st ->
             st.setString(1, uuid)
             st.executeQuery().use { rs -> if (rs.next()) rs.toUploadRow() else null }
         }
@@ -165,8 +165,8 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         jarError = getString("jar_error"),
         profilePath = getString("profile_path"),
         dataPath = getString("data_path"),
-        createdAt = getTimestamp("created_at").toInstant(),
-        expiresAt = getTimestamp("expires_at").toInstant(),
+        createdAt = getInstant("created_at"),
+        expiresAt = getInstant("expires_at"),
     )
 
     // -- search runs --------------------------------------------------------
@@ -181,14 +181,14 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         conn.prepareStatement(
             """
             INSERT INTO search_runs (search_uuid, upload_uuid, status, params, run_dir, created_at, expires_at)
-            VALUES (?::uuid, ?::uuid, 'working', ?::jsonb, NULL, ?, ?)
+            VALUES (?, ?, 'working', ?, NULL, ?, ?)
             """.trimIndent(),
         ).use { st ->
             st.setString(1, searchUuid)
             st.setString(2, uploadUuid)
-            st.setObject(3, jsonb(params))
-            st.setTimestamp(4, Timestamp.from(createdAt))
-            st.setTimestamp(5, Timestamp.from(expiresAt))
+            st.setString(3, json(params))
+            st.setLong(4, createdAt.toEpochMilli())
+            st.setLong(5, expiresAt.toEpochMilli())
             st.executeUpdate()
         }
     }
@@ -197,14 +197,14 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         conn.prepareStatement(
             """
             UPDATE search_runs
-               SET status = 'completed', tree_stats = ?::jsonb, runtime_stats = ?::jsonb,
-                   result = ?::jsonb, run_dir = ?, archive_path = ?, sha256 = ?, error = NULL
-             WHERE search_uuid = ?::uuid
+               SET status = 'completed', tree_stats = ?, runtime_stats = ?,
+                   result = ?, run_dir = ?, archive_path = ?, sha256 = ?, error = NULL
+             WHERE search_uuid = ?
             """.trimIndent(),
         ).use { st ->
-            st.setObject(1, jsonb(QfarmJson.encodeToJsonElement(result.treeStats) as JsonObject))
-            st.setObject(2, jsonb(QfarmJson.encodeToJsonElement(result.runtimeStats) as JsonObject))
-            st.setObject(3, jsonb(QfarmJson.encodeToJsonElement(result) as JsonObject))
+            st.setString(1, json(result.treeStats))
+            st.setString(2, json(result.runtimeStats))
+            st.setString(3, json(result))
             st.setString(4, runDir)
             st.setString(5, archivePath)
             st.setString(6, result.archive.sha256)
@@ -214,7 +214,7 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
     }
 
     fun failSearch(searchUuid: String, status: String, error: String) = tx { conn ->
-        conn.prepareStatement("UPDATE search_runs SET status = ?, error = ? WHERE search_uuid = ?::uuid").use { st ->
+        conn.prepareStatement("UPDATE search_runs SET status = ?, error = ? WHERE search_uuid = ?").use { st ->
             st.setString(1, status)
             st.setString(2, error)
             st.setString(3, searchUuid)
@@ -223,7 +223,7 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
     }
 
     fun findSearch(uuid: String): RunRow? = ds.connection.use { conn ->
-        conn.prepareStatement("SELECT * FROM search_runs WHERE search_uuid = ?::uuid").use { st ->
+        conn.prepareStatement("SELECT * FROM search_runs WHERE search_uuid = ?").use { st ->
             st.setString(1, uuid)
             st.executeQuery().use { rs -> if (rs.next()) rs.toRunRow("search_uuid") else null }
         }
@@ -242,15 +242,15 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         conn.prepareStatement(
             """
             INSERT INTO validation_runs (validation_uuid, search_uuid, upload_uuid, status, params, created_at, expires_at)
-            VALUES (?::uuid, ?::uuid, ?::uuid, 'working', ?::jsonb, ?, ?)
+            VALUES (?, ?, ?, 'working', ?, ?, ?)
             """.trimIndent(),
         ).use { st ->
             st.setString(1, validationUuid)
             st.setString(2, searchUuid)
             st.setString(3, uploadUuid)
-            st.setObject(4, jsonb(params))
-            st.setTimestamp(5, Timestamp.from(createdAt))
-            st.setTimestamp(6, Timestamp.from(expiresAt))
+            st.setString(4, json(params))
+            st.setLong(5, createdAt.toEpochMilli())
+            st.setLong(6, expiresAt.toEpochMilli())
             st.executeUpdate()
         }
     }
@@ -259,13 +259,13 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         conn.prepareStatement(
             """
             UPDATE validation_runs
-               SET status = 'completed', stats = ?::jsonb, result = ?::jsonb,
+               SET status = 'completed', stats = ?, result = ?,
                    run_dir = ?, archive_path = ?, sha256 = ?, error = NULL
-             WHERE validation_uuid = ?::uuid
+             WHERE validation_uuid = ?
             """.trimIndent(),
         ).use { st ->
-            st.setObject(1, jsonb(QfarmJson.encodeToJsonElement(result.validationStats) as JsonObject))
-            st.setObject(2, jsonb(QfarmJson.encodeToJsonElement(result) as JsonObject))
+            st.setString(1, json(result.validationStats))
+            st.setString(2, json(result))
             st.setString(3, runDir)
             st.setString(4, archivePath)
             st.setString(5, result.archive.sha256)
@@ -276,7 +276,7 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
 
     fun failValidation(validationUuid: String, status: String, error: String) = tx { conn ->
         conn.prepareStatement(
-            "UPDATE validation_runs SET status = ?, error = ? WHERE validation_uuid = ?::uuid",
+            "UPDATE validation_runs SET status = ?, error = ? WHERE validation_uuid = ?",
         ).use { st ->
             st.setString(1, status)
             st.setString(2, error)
@@ -286,7 +286,7 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
     }
 
     fun findValidation(uuid: String): RunRow? = ds.connection.use { conn ->
-        conn.prepareStatement("SELECT * FROM validation_runs WHERE validation_uuid = ?::uuid").use { st ->
+        conn.prepareStatement("SELECT * FROM validation_runs WHERE validation_uuid = ?").use { st ->
             st.setString(1, uuid)
             st.executeQuery().use { rs -> if (rs.next()) rs.toRunRow("validation_uuid") else null }
         }
@@ -302,8 +302,8 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         error = getString("error"),
         searchUuid = if (idColumn == "validation_uuid") getString("search_uuid") else null,
         uploadUuid = getString("upload_uuid"),
-        createdAt = getTimestamp("created_at").toInstant(),
-        expiresAt = getTimestamp("expires_at").toInstant(),
+        createdAt = getInstant("created_at"),
+        expiresAt = getInstant("expires_at"),
     )
 
     // -- jobs ---------------------------------------------------------------
@@ -312,27 +312,27 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         conn.prepareStatement(
             """
             INSERT INTO jobs (task_id, kind, status, progress, request, result_uuid, error, ttl_ms, created_at, updated_at)
-            VALUES (?::uuid, ?, ?, ?::jsonb, ?::jsonb, NULL, NULL, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
             """.trimIndent(),
         ).use { st ->
             st.setString(1, row.taskId)
             st.setString(2, row.kind)
             st.setString(3, row.status.name)
-            st.setObject(4, row.progress?.let { jsonb(QfarmJson.encodeToJsonElement(it) as JsonObject) })
-            st.setObject(5, row.request?.let { jsonb(it) })
+            st.setString(4, json(row.progress))
+            st.setString(5, json(row.request))
             if (row.ttlMs == null) st.setNull(6, java.sql.Types.BIGINT) else st.setLong(6, row.ttlMs)
-            st.setTimestamp(7, Timestamp.from(row.createdAt))
-            st.setTimestamp(8, Timestamp.from(row.updatedAt))
+            st.setLong(7, row.createdAt.toEpochMilli())
+            st.setLong(8, row.updatedAt.toEpochMilli())
             st.executeUpdate()
         }
     }
 
     fun updateJobProgress(taskId: String, progress: JobProgress) = tx { conn ->
         conn.prepareStatement(
-            "UPDATE jobs SET progress = ?::jsonb, updated_at = ? WHERE task_id = ?::uuid AND status = 'working'",
+            "UPDATE jobs SET progress = ?, updated_at = ? WHERE task_id = ? AND status = 'working'",
         ).use { st ->
-            st.setObject(1, jsonb(QfarmJson.encodeToJsonElement(progress) as JsonObject))
-            st.setTimestamp(2, Timestamp.from(Instant.now()))
+            st.setString(1, json(progress))
+            st.setLong(2, Instant.now().toEpochMilli())
             st.setString(3, taskId)
             st.executeUpdate()
         }
@@ -341,21 +341,21 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
     fun finishJob(taskId: String, status: JobStatus, resultUuid: String?, error: ErrorBody?) = tx { conn ->
         conn.prepareStatement(
             """
-            UPDATE jobs SET status = ?, result_uuid = ?::uuid, error = ?::jsonb, updated_at = ?
-             WHERE task_id = ?::uuid
+            UPDATE jobs SET status = ?, result_uuid = ?, error = ?, updated_at = ?
+             WHERE task_id = ?
             """.trimIndent(),
         ).use { st ->
             st.setString(1, status.name)
             st.setString(2, resultUuid)
-            st.setObject(3, error?.let { jsonb(QfarmJson.encodeToJsonElement(it) as JsonObject) })
-            st.setTimestamp(4, Timestamp.from(Instant.now()))
+            st.setString(3, json(error))
+            st.setLong(4, Instant.now().toEpochMilli())
             st.setString(5, taskId)
             st.executeUpdate()
         }
     }
 
     fun findJob(taskId: String): JobRow? = ds.connection.use { conn ->
-        conn.prepareStatement("SELECT * FROM jobs WHERE task_id = ?::uuid").use { st ->
+        conn.prepareStatement("SELECT * FROM jobs WHERE task_id = ?").use { st ->
             st.setString(1, taskId)
             st.executeQuery().use { rs -> if (rs.next()) rs.toJobRow() else null }
         }
@@ -376,13 +376,11 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
      * answer rather than an eternal `working`.
      */
     fun failOrphanedJobs(): Int = tx { conn ->
-        conn.prepareStatement(
-            """
-            UPDATE jobs SET status = 'failed', updated_at = now(),
-                   error = '{"code":"JOB_FAILED","message":"Server restarted while the job was running"}'::jsonb
-             WHERE status = 'working'
-            """.trimIndent(),
-        ).use { it.executeUpdate() }
+        conn.prepareStatement("UPDATE jobs SET status = 'failed', updated_at = ?, error = ? WHERE status = 'working'").use { st ->
+            st.setLong(1, Instant.now().toEpochMilli())
+            st.setString(2, json(ErrorBody(ErrorCode.JOB_FAILED.name, "Server restarted while the job was running")))
+            st.executeUpdate()
+        }
     }
 
     private fun ResultSet.toJobRow() = JobRow(
@@ -394,28 +392,32 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
         resultUuid = getString("result_uuid"),
         error = getString("error")?.let { QfarmJson.decodeFromString<ErrorBody>(it) },
         ttlMs = getLong("ttl_ms").takeIf { !wasNull() },
-        createdAt = getTimestamp("created_at").toInstant(),
-        updatedAt = getTimestamp("updated_at").toInstant(),
+        createdAt = getInstant("created_at"),
+        updatedAt = getInstant("updated_at"),
     )
 
     // -- retention ----------------------------------------------------------
 
     /** Ids whose `expires_at` is in the past, per table. */
     fun expiredIds(table: String, idColumn: String, now: Instant): List<String> = ds.connection.use { conn ->
-        require(table in EXPIRABLE_TABLES) { "Unknown table $table" }
+        requireExpirable(table, idColumn)
         conn.prepareStatement("SELECT $idColumn FROM $table WHERE expires_at < ?").use { st ->
-            st.setTimestamp(1, Timestamp.from(now))
+            st.setLong(1, now.toEpochMilli())
             st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
         }
     }
 
     fun deleteRows(table: String, idColumn: String, ids: List<String>): Int {
         if (ids.isEmpty()) return 0
-        require(table in EXPIRABLE_TABLES) { "Unknown table $table" }
+        requireExpirable(table, idColumn)
+        // Batched: SQLite caps the number of bound parameters per statement.
         return tx { conn ->
-            conn.prepareStatement("DELETE FROM $table WHERE $idColumn = ANY (?::uuid[])").use { st ->
-                st.setArray(1, conn.createArrayOf("uuid", ids.toTypedArray()))
-                st.executeUpdate()
+            ids.chunked(DELETE_BATCH).sumOf { batch ->
+                val marks = batch.joinToString(",") { "?" }
+                conn.prepareStatement("DELETE FROM $table WHERE $idColumn IN ($marks)").use { st ->
+                    batch.forEachIndexed { i, id -> st.setString(i + 1, id) }
+                    st.executeUpdate()
+                }
             }
         }
     }
@@ -423,42 +425,33 @@ class MetadataDb(dsn: String, poolSize: Int = 8) : AutoCloseable {
     /** Drops job rows older than the retention window; they carry no files of their own. */
     fun deleteJobsOlderThan(cutoff: Instant): Int = tx { conn ->
         conn.prepareStatement("DELETE FROM jobs WHERE created_at < ?").use { st ->
-            st.setTimestamp(1, Timestamp.from(cutoff))
+            st.setLong(1, cutoff.toEpochMilli())
             st.executeUpdate()
         }
     }
 
     private companion object {
-        val EXPIRABLE_TABLES = setOf("uploads", "search_runs", "validation_runs")
+        const val BUSY_TIMEOUT_MS = 10_000
+        const val DELETE_BATCH = 500
 
-        fun jsonb(value: JsonObject?): PGobject? {
-            if (value == null) return null
-            return PGobject().apply {
-                type = "jsonb"
-                this.value = QfarmJson.encodeToString(JsonObject.serializer(), value)
-            }
-        }
+        /** Table -> id column. Both are spliced into SQL, so only these pairs are accepted. */
+        val EXPIRABLE_TABLES = mapOf(
+            "uploads" to "upload_uuid",
+            "search_runs" to "search_uuid",
+            "validation_runs" to "validation_uuid",
+        )
 
-        data class Dsn(val jdbcUrl: String, val user: String?, val password: String?)
+        fun requireExpirable(table: String, idColumn: String) =
+            require(EXPIRABLE_TABLES[table] == idColumn) { "Unknown table/column $table.$idColumn" }
 
-        /**
-         * Accepts both the `postgresql://user:pass@host:port/db` form used in the compose file and a
-         * ready-made `jdbc:postgresql://...` URL.
-         */
-        fun parseDsn(dsn: String): Dsn {
-            if (dsn.startsWith("jdbc:")) return Dsn(dsn, null, null)
-            val uri = URI(dsn)
-            val userInfo = uri.userInfo?.split(":", limit = 2)
-            val hostPort = buildString {
-                append(uri.host ?: "localhost")
-                if (uri.port > 0) append(":").append(uri.port)
-            }
-            val query = uri.query?.let { "?$it" } ?: ""
-            return Dsn(
-                jdbcUrl = "jdbc:postgresql://$hostPort${uri.path}$query",
-                user = userInfo?.getOrNull(0)?.let { java.net.URLDecoder.decode(it, "UTF-8") },
-                password = userInfo?.getOrNull(1)?.let { java.net.URLDecoder.decode(it, "UTF-8") },
-            )
-        }
+        /** Serialises a JSON column value; null stays SQL NULL. */
+        inline fun <reified T : Any> json(value: T?): String? = value?.let { QfarmJson.encodeToString(serializer<T>(), it) }
+
+        fun ResultSet.getInstant(column: String): Instant = Instant.ofEpochMilli(getLong(column))
+
+        /** Statements of a SQL script: '--' comments dropped, then split on ';'. */
+        fun splitStatements(sql: String): List<String> =
+            sql.lineSequence().joinToString("\n") { it.substringBefore("--") }
+                .split(';').map { it.trim() }.filter { it.isNotEmpty() }
     }
 }

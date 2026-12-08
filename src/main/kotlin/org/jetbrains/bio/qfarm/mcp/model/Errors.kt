@@ -3,7 +3,7 @@ package org.jetbrains.bio.qfarm.mcp.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
-/** The error catalogue from §11 of the build spec. */
+/** The error catalogue; README "Errors" documents it. */
 enum class ErrorCode(val http: Int) {
     INVALID_CSV(400),
     PAYLOAD_TOO_LARGE(413),

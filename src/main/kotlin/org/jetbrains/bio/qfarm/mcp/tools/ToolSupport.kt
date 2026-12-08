@@ -45,7 +45,7 @@ class ToolContext(
     val baseUrl: String
         get() = config.publicBaseUrl ?: "http://localhost:${config.port}"
 
-    // -- lookups with the spec's 404 / 410 semantics -------------------------
+    // -- lookups: unknown -> 404, past retention -> 410 -----------------------
 
     /**
      * How to obtain an `upload_uuid`, attached to every error a caller can hit without one.
@@ -139,10 +139,13 @@ fun ToolContext.requireUploadUuid(args: JsonObject, field: String = "upload_uuid
 
 enum class ArtifactKind(val segment: String) { RESULTS("results"), VALIDATIONS("validations") }
 
-/** Rejects anything that is not a UUID before it reaches a `?::uuid` cast in SQL. */
+/**
+ * Rejects anything that is not a UUID, and returns it lower-cased: ids are stored as lower-case text,
+ * so lookups stay case-insensitive the way a UUID type would make them.
+ */
 fun String.validUuid(field: String): String {
     if (!UUID_RE.matches(this)) fail(ErrorCode.INVALID_ARGUMENT, "Parameter '$field' must be a UUID, got '$this'.")
-    return this
+    return lowercase()
 }
 
 private val UUID_RE = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")

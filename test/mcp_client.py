@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Minimal MCP Streamable HTTP client used to exercise the qfarm-mcp server end to end.
 
-Not part of the server: it exists so the acceptance checklist in the build specification can be
-verified from the outside, over real HTTP, the way an MCP client would.
+Not part of the server: it exists so acceptance_test.py can check the server from the outside, over
+real HTTP, the way an MCP client would.
 """
 import json
 import sys

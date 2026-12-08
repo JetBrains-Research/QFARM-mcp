@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Installs the pinned QFARM engine jar at engine/qfarm.jar, where the Dockerfile, run_local.sh and the
-# engine contract test expect it. The pin lives in .teamcity/engine.properties, not here.
+# engine contract test expect it. The pin lives in engine.properties, not here. Used locally and by
+# the CI build alike.
 #
 #   scripts/fetch-engine.sh                 download the pinned build from TeamCity
 #   scripts/fetch-engine.sh --from <jar>    install a jar you already have (still checksum-verified)
 #
 # Downloads run as TeamCity's guest user unless TC_TOKEN is set, in which case it is sent as a bearer
-# token. In TeamCity itself this script is not used: the build's artifact dependency delivers the jar.
+# token.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,7 +15,7 @@ dest="$root/engine/qfarm.jar"
 
 pin() {
   local v
-  v="$(sed -n "s/^$1=\(.*\)$/\1/p" "$root/.teamcity/engine.properties")"
+  v="$(sed -n "s/^$1=\(.*\)$/\1/p" "$root/engine.properties")"
   [[ -n "$v" ]] || { echo "the engine pin has no $1" >&2; exit 1; }
   printf '%s' "$v"
 }
@@ -47,7 +48,7 @@ else
   else
     url="$tc_url/guestAuth/$path"
   fi
-  curl -fsSL --retry 3 --retry-all-errors "${auth[@]}" -o "$tmp" "$url" || {
+  curl -fsSL --retry 3 --retry-all-errors ${auth[@]+"${auth[@]}"} -o "$tmp" "$url" || {
     echo "download failed: $url" >&2
     echo "if guest access is disabled, set TC_TOKEN, or use --from with a jar you already have" >&2
     exit 1

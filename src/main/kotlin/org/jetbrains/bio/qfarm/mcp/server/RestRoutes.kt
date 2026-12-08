@@ -30,6 +30,7 @@ import org.jetbrains.bio.qfarm.mcp.model.ErrorCode
 import org.jetbrains.bio.qfarm.mcp.model.ErrorEnvelope
 import org.jetbrains.bio.qfarm.mcp.model.QfarmException
 import org.jetbrains.bio.qfarm.mcp.model.QfarmJson
+import org.jetbrains.bio.qfarm.mcp.runner.EnginePin
 import org.jetbrains.bio.qfarm.mcp.model.QfarmJsonPretty
 import org.jetbrains.bio.qfarm.mcp.tools.ArtifactKind
 import org.jetbrains.bio.qfarm.mcp.tools.ProfileTool
@@ -39,7 +40,7 @@ import org.jetbrains.bio.qfarm.mcp.tools.validUuid
 private val log = LoggerFactory.getLogger("org.jetbrains.bio.qfarm.mcp.rest")
 
 /**
- * The REST companion to the MCP endpoint (§7.1): CSV upload in, artifacts out.
+ * The REST companion to the MCP endpoint: CSV upload in, artifacts out.
  *
  * File bytes deliberately do not travel over JSON-RPC — uploads stream to disk and archives stream
  * back out, so a 200 MB dataset never has to be base64-encoded into a protocol message.
@@ -55,7 +56,7 @@ fun Route.qfarmRestRoutes(ctx: ToolContext) {
                 buildJsonObject {
                     put("status", "ok")
                     put("service", "qfarm-mcp")
-                    put("version", QfarmMcpServer.VERSION)
+                    put("version", ServerVersion.combined)   // <server>-<engine>, like the dist package
                     put(
                         "engine",
                         buildJsonObject {
@@ -63,8 +64,11 @@ fun Route.qfarmRestRoutes(ctx: ToolContext) {
                             put("ok", preflight?.ok)
                             put("error", preflight?.error)
                             put("jar", ctx.config.qfarmJarPath.toString())
-                            // Baked into the image from engine.properties; null when run outside it.
-                            put("version", System.getenv("QFARM_ENGINE_VERSION"))
+                            // From engine.properties, packaged into the server jar.
+                            put("version", EnginePin.version)
+                            // Whether the jar is that pinned build (SHA-256); null while the
+                            // start-up check is still running.
+                            put("matches_pin", preflight?.matchesPin)
                         },
                     )
                 },

@@ -4,14 +4,15 @@ import java.nio.file.Path
 import kotlin.io.path.Path
 
 /**
- * Server configuration, read once from the environment (§5 of the build spec).
+ * Server configuration, read once from the environment (README "Configuration").
  */
 data class Config(
     val qfarmJarPath: Path,
     val javaBin: String,
     val javaOpts: List<String>,
     val storageDir: Path,
-    val metadataDbUrl: String,
+    /** The SQLite metadata file; defaults to `metadata.db` under [storageDir]. */
+    val metadataDbPath: Path,
     val retentionDays: Long,
     val reaperIntervalSec: Long,
     val maxUploadBytes: Long,
@@ -37,6 +38,7 @@ data class Config(
             fun long(key: String, default: Long) = strOrNull(key)?.toLongOrNull() ?: default
             fun int(key: String, default: Int) = strOrNull(key)?.toIntOrNull() ?: default
 
+            val storageDir = Path(str("STORAGE_DIR", "/data"))
             return Config(
                 qfarmJarPath = Path(str("QFARM_JAR_PATH", "/opt/qfarm/qfarm.jar")),
                 javaBin = str("JAVA_BIN", "java"),
@@ -45,8 +47,8 @@ data class Config(
                 javaOpts = str("JAVA_OPTS", "-XX:MaxRAMPercentage=75 -XX:ActiveProcessorCount=2")
                     .split(" ").filter { it.isNotBlank() } +
                     listOf("-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8"),
-                storageDir = Path(str("STORAGE_DIR", "/data")),
-                metadataDbUrl = str("METADATA_DB_URL", "postgresql://qfarm:qfarm@postgres:5432/qfarm"),
+                storageDir = storageDir,
+                metadataDbPath = strOrNull("METADATA_DB_PATH")?.let { Path(it) } ?: storageDir.resolve("metadata.db"),
                 retentionDays = long("RETENTION_DAYS", 30),
                 reaperIntervalSec = long("REAPER_INTERVAL_SEC", 86_400),
                 maxUploadBytes = long("MAX_UPLOAD_MB", 256) * 1024 * 1024,

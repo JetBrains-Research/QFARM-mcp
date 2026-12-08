@@ -19,7 +19,7 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.relativeTo
 
 /**
- * The object store: a plain directory tree under `STORAGE_DIR` laid out as in §6 of the build spec.
+ * The object store: a plain directory tree under `STORAGE_DIR` (README "Storage and retention").
  *
  * ```
  * /data/uploads/<upload_uuid>/          data.csv   profile.json

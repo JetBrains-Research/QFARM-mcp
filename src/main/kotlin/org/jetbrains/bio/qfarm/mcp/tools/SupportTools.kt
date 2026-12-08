@@ -12,8 +12,9 @@ import org.jetbrains.bio.qfarm.mcp.model.SearchParams
 import org.jetbrains.bio.qfarm.mcp.model.ValidateParams
 import org.jetbrains.bio.qfarm.mcp.model.fail
 import org.jetbrains.bio.qfarm.mcp.model.requireString
+import org.jetbrains.bio.qfarm.mcp.runner.EnginePin
 
-/** `get_result`, `list_parameters`, `get_job_status` and `cancel_job` (§7.5). */
+/** `get_result`, `list_parameters`, `get_job_status` and `cancel_job`. */
 class SupportTools(private val ctx: ToolContext) {
 
     /** Re-fetches a completed run. Exactly one of `search_uuid` / `validation_uuid` is required. */
@@ -44,6 +45,8 @@ class SupportTools(private val ctx: ToolContext) {
     }
 
     fun listParameters(): JsonObject = buildJsonObject {
+        // The catalogue mirrors this engine's CLI, so say which engine it is.
+        put("engine_version", EnginePin.version)
         put("search", buildJsonArray { SearchParams.ALL.forEach { add(it.toCatalogueJson()) } })
         put("validate", buildJsonArray { ValidateParams.TUNABLES.forEach { add(it.toCatalogueJson()) } })
         put(
