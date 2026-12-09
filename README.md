@@ -1,6 +1,6 @@
 # QFARM MCP Server
 
-An MCP server around the [QFARM](https://github.com/JetBrains-Research) quantitative association-rule
+An MCP server around the [QFARM](https://github.com/JetBrains-Research/qfarm) quantitative association-rule
 mining engine (`qfarm.jar`). It mines rules of the form `A ∈ [a₁,a₂] ∧ B ∈ [b₁,b₂] ∧ … → T ∈ [t₁,t₂]`
 (the caller fixes the target `T` and its range; NSGA-II optimises the antecedent ranges) and offers:
 
